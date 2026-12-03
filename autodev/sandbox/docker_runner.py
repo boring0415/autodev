@@ -1,35 +1,127 @@
+import os
+import shutil
+import stat
 import subprocess
+import tempfile
+import uuid
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from pydantic import BaseModel
+from typing import BinaryIO
+
+from ..state import CommandResult as DockerResult
+from ..workspace import ToolContext
 
 
-class DockerResult(BaseModel):
-    stdout: str = ""
-    stderr: str = ""
-    exit_code: int | None = None
-    timed_out: bool = False
+def _snapshot(context: ToolContext, destination: Path) -> None:
+    """Publish only ordinary, visible files into the container's read-only input."""
+    remaining = 128 * 1024**2
+    names = context.files()
+    if len(names) > 10000:
+        raise ValueError("sandbox snapshot exceeds 10,000 files")
+    for name in names:
+        source = context.safe_path(name)
+        target = destination / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with source.open("rb") as stream, target.open("wb") as copy:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                raise ValueError(f"file changed during snapshot: {name}")
+            remaining -= info.st_size
+            if remaining < 0:
+                raise ValueError("sandbox snapshot exceeds 128 MiB")
+            for chunk in iter(lambda: stream.read(65536), b""):
+                if copy.tell() + len(chunk) > info.st_size:
+                    raise ValueError(f"file changed during snapshot: {name}")
+                copy.write(chunk)
+            if copy.tell() != info.st_size:
+                raise ValueError(f"file changed during snapshot: {name}")
+        target.chmod(0o755 if info.st_mode & 0o111 else 0o644)
+    # Input is mounted for an unprivileged container user, even with host umask 077.
+    for directory, _, _ in os.walk(destination):
+        Path(directory).chmod(0o755)
+
+
+def _capture(stream: BinaryIO) -> str:
+    # Drain both pipes even after the limit so a verbose child cannot deadlock.
+    limit = 16 * 1024
+    tail = b""
+    head = stream.read(limit)
+    size = len(head)
+    for chunk in iter(lambda: stream.read(limit), b""):
+        size += len(chunk)
+        tail = (tail + chunk)[-limit:]
+    marker = b"\n... output truncated ...\n" if size > 2 * limit else b""
+    return (head + marker + tail).decode("utf-8", errors="replace")
+
+
+def _remove(name: str) -> str:
+    try:
+        cleanup = subprocess.run(["docker", "rm", "-f", name], capture_output=True,
+                                 timeout=10, text=True, errors="replace")
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return f"container cleanup failed for {name}: {exc}"
+    if cleanup.returncode and "No such container" not in cleanup.stderr:
+        return f"container cleanup failed for {name}: {cleanup.stderr.strip()}"
+    return ""
 
 
 class DockerRunner:
     def __init__(self, image: str = "autodev-cpp-sandbox:latest"):
         self.image = image
 
-    def run(self, command: list[str], *, repository_root: Path, timeout: int = 30) -> DockerResult:
-        if not command or any(not isinstance(part, str) or not part for part in command):
-            return DockerResult(stderr="command must be a non-empty list of strings", exit_code=2)
-        if timeout <= 0:
-            return DockerResult(stderr="timeout must be positive", exit_code=2)
-        docker_command = [
-            "docker", "run", "--rm", "--network", "none",
-            "--cpus", "1", "--memory", "512m", "--pids-limit", "128",
-            "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-            "-v", f"{repository_root.resolve()}:/workspace", "-w", "/workspace",
-            self.image, *command,
-        ]
+    def run(self, command: list[str], *, repository_root: Path | ToolContext, timeout: int = 30) -> DockerResult:
+        if (not isinstance(command, list) or not command
+                or any(not isinstance(part, str) or "\0" in part for part in command)
+                or not command[0]):
+            return DockerResult(stderr="command must be an argv array with an executable", exit_code=2)
+        if type(timeout) is not int or not 1 <= timeout <= 120:
+            return DockerResult(stderr="timeout must be an integer from 1 to 120 seconds", exit_code=2)
+        if not self.image or self.image.startswith("-"):
+            return DockerResult(stderr="invalid Docker image", exit_code=2)
+        if not shutil.which("docker"):
+            return DockerResult(stderr="Docker CLI unavailable; install Docker and start the engine", exit_code=127)
+
+        name = f"autodev-{uuid.uuid4().hex}"
         try:
-            completed = subprocess.run(docker_command, text=True, capture_output=True, timeout=timeout)
-            return DockerResult(stdout=completed.stdout, stderr=completed.stderr, exit_code=completed.returncode)
-        except subprocess.TimeoutExpired as exc:
-            return DockerResult(stdout=exc.stdout or "", stderr=exc.stderr or "", timed_out=True)
-        except FileNotFoundError as exc:
-            return DockerResult(stderr=str(exc), exit_code=127)
+            with tempfile.TemporaryDirectory(prefix="autodev-input-") as directory:
+                source = Path(directory) / "src"
+                source.mkdir(mode=0o755)
+                context = repository_root if isinstance(repository_root, ToolContext) else ToolContext(repository_root)
+                _snapshot(context, source)
+                argv = [
+                    "docker", "run", "--rm", "--name", name, "--pull", "never",
+                    "--network", "none", "--cpus", "1", "--memory", "512m", "--pids-limit", "128",
+                    "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--read-only",
+                    "--user", "65534:65534", "--log-driver", "none", "--env", "HOME=/tmp",
+                    "--tmpfs", "/tmp:rw,nosuid,nodev,exec,size=384m", "-v", f"{source}:/source:ro",
+                    "-w", "/tmp", "--entrypoint", "/bin/sh", self.image, "-c",
+                    'mkdir /tmp/work && cd /tmp/work && cp -R /source/. . && exec "$@"',
+                    "autodev", *command,
+                ]
+                return self._execute(argv, name, timeout)
+        except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+            return DockerResult(stderr=str(exc), exit_code=125)
+
+    @staticmethod
+    def _execute(argv: list[str], name: str, timeout: int) -> DockerResult:
+        with subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE) as process, ThreadPoolExecutor(2) as readers:
+            stdout = readers.submit(_capture, process.stdout)
+            stderr = readers.submit(_capture, process.stderr)
+            timed_out = False
+            cleanup = ""
+            try:
+                process.wait(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                timed_out = True
+                process.kill()
+                process.wait()
+                cleanup = _remove(name)
+            except KeyboardInterrupt:
+                process.kill()
+                process.wait()
+                _remove(name)
+                raise
+            errors = [stderr.result(), f"command timed out after {timeout}s" if timed_out else "", cleanup]
+            return DockerResult(stdout=stdout.result(), stderr="\n".join(filter(None, errors)),
+                                exit_code=None if timed_out else process.returncode, timed_out=timed_out)

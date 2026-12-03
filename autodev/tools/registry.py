@@ -1,12 +1,71 @@
-from .base import Tool
-from .edit_file import EditFileTool
-from .git_diff import GitDiffTool
-from .list_files import ListFilesTool
-from .read_file import ReadFileTool
-from .run_command import RunCommandTool
-from .search_code import SearchCodeTool
+from collections.abc import Callable
+from dataclasses import dataclass
+from subprocess import TimeoutExpired
+
+from ..sandbox.docker_runner import DockerRunner
+from ..workspace import MAX_TEXT, ToolContext
+from .base import Tool, ToolResult
 
 
-def default_tools() -> dict[str, Tool]:
-    tools = [ListFilesTool(), ReadFileTool(), SearchCodeTool(), EditFileTool(), RunCommandTool(), GitDiffTool()]
-    return {tool.name: tool for tool in tools}
+def list_files(ctx: ToolContext) -> ToolResult:
+    return ToolResult(True, ctx.files())
+
+
+def read_file(ctx: ToolContext, *, path: str) -> ToolResult:
+    return ToolResult(True, ctx.read(path))
+
+
+def search_code(ctx: ToolContext, *, query: str) -> ToolResult:
+    if not isinstance(query, str) or not query:
+        raise ValueError("query must be non-empty text")
+    matches = []
+    for name in ctx.files():
+        try:
+            with ctx.safe_path(name).open("rb") as stream:
+                data = stream.read(MAX_TEXT + 1)
+            if len(data) > MAX_TEXT or b"\0" in data:
+                continue
+            for number, line in enumerate(data.decode("utf-8").splitlines(), 1):
+                if query in line:
+                    matches.append({"path": name, "line": number, "text": line[:512]})
+                    if len(matches) == 100:
+                        return ToolResult(True, matches)
+        except (OSError, ValueError):
+            continue
+    return ToolResult(True, matches)
+
+
+def edit_file(ctx: ToolContext, *, path: str, content: str) -> ToolResult:
+    name = ctx.edit(path, content)
+    return ToolResult(True, name, modified_files=[name])
+
+
+def git_diff(ctx: ToolContext) -> ToolResult:
+    return ToolResult(True, ctx.diff())
+
+
+@dataclass
+class RegisteredTool:
+    name: str
+    call: Callable[..., ToolResult]
+
+    def run(self, context: ToolContext, **arguments) -> ToolResult:
+        try:
+            return self.call(context, **arguments)
+        except (OSError, ValueError, TypeError, TimeoutExpired) as exc:
+            return ToolResult(False, error=str(exc))
+
+
+def default_tools(image: str = "autodev-cpp-sandbox:latest") -> dict[str, Tool]:
+    runner = DockerRunner(image)
+
+    def run_command(ctx: ToolContext, *, command: list[str], timeout: int = 30) -> ToolResult:
+        ctx.check_edits()
+        result = runner.run(command, repository_root=ctx, timeout=timeout)
+        ctx.check_edits()
+        ok = result.exit_code == 0 and not result.timed_out
+        error = result.stderr or ("command timed out" if result.timed_out else f"exit {result.exit_code}")
+        return ToolResult(ok, result.model_dump(), None if ok else error)
+
+    return {fn.__name__: RegisteredTool(fn.__name__, fn)
+            for fn in (list_files, read_file, search_code, edit_file, run_command, git_diff)}

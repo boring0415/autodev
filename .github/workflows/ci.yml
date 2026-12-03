@@ -1,43 +1,25 @@
 name: AutoDev CI
 
-on:
-  push:
-  pull_request:
+on: [push, pull_request]
+
+permissions:
+  contents: read
 
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Install Python dependencies
-        run: pip install -e ".[test]"
+      - run: python -m pip install -e ".[test]"
+      - name: Unit tests
+        run: python -m pytest -q -m "not integration"
       - name: Build C++ sandbox image
-        run: docker build -f Dockerfile.sandbox.cpp -t autodev-cpp-sandbox:latest .
-      - name: Run Python tests
-        run: pytest -q
-      - name: Verify Docker is available
-        run: docker version
-      - name: Verify sandbox constraints
-        run: docker run --rm --network none --cpus 1 --memory 512m --pids-limit 128 --cap-drop ALL --security-opt no-new-privileges python:3.12-slim python -c "print('sandbox ok')"
-      - name: Run benchmark through CMake and CTest
-        shell: bash
         run: |
-          set +e
-          cmake -S benchmarks/cpp_bug_001 -B benchmarks/cpp_bug_001/build
-          cmake --build benchmarks/cpp_bug_001/build
-          ctest --test-dir benchmarks/cpp_bug_001/build --output-on-failure
-          status=$?
-          test "$status" -ne 0
-          set -e
-          python - <<'PY'
-          from pathlib import Path
-          p = Path('benchmarks/cpp_bug_001/main.cpp')
-          s = p.read_text()
-          s = s.replace('std::accumulate(values.begin(), values.end(), 0) / values.size()', 'static_cast<double>(std::accumulate(values.begin(), values.end(), 0)) / values.size()')
-          p.write_text(s)
-          PY
-          cmake --build benchmarks/cpp_bug_001/build
-          ctest --test-dir benchmarks/cpp_bug_001/build --output-on-failure
+          docker info
+          docker build -f Dockerfile.sandbox.cpp -t autodev-cpp-sandbox:latest .
+      - name: Docker isolation and cpp_bug_001 repair
+        run: python -m pytest -q -m integration

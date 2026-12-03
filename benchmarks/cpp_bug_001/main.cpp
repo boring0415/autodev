@@ -1,18 +1,27 @@
-#include <cassert>
 #include <iostream>
-#include <numeric>
+#include <string>
 #include <vector>
 
-double calculate_average(const std::vector<int>& values) {
-    if (values.empty()) return 0.0;
-    return std::accumulate(values.begin(), values.end(), 0) / values.size();
-}
+double calculate_average(const std::vector<int>& values);
 
-int main() {
-    const double actual = calculate_average({1, 2});
-    if (actual != 1.5) {
-        std::cerr << "expected 1.5, got " << actual << "\n";
-        return 1;
+int main(int argc, char** argv) {
+    struct Case {
+        std::string name;
+        std::vector<int> input;
+        double expected;
+    };
+    const std::vector<Case> cases = {
+        {"fractional", {1, 2}, 1.5}, {"negative", {-1, -2}, -1.5},
+        {"empty", {}, 0.0}, {"whole", {2, 4}, 3.0},
+    };
+    for (const auto& test : cases) {
+        if (argc == 2 && test.name == argv[1]) {
+            const auto actual = calculate_average(test.input);
+            if (actual == test.expected) return 0;
+            std::cerr << test.name << ": expected " << test.expected << ", got " << actual << "\n";
+            return 1;
+        }
     }
-    return 0;
+    std::cerr << "Expected a test case name\n";
+    return 2;
 }

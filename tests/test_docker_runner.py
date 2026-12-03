@@ -1,20 +1,19 @@
-from pathlib import Path
-from unittest.mock import patch
-from autodev.sandbox.docker_runner import DockerRunner
+import io
+import shutil
+
+from autodev.sandbox.docker_runner import DockerRunner, _capture
 
 
-def test_docker_command_timeout(tmp_path):
-    with patch("autodev.sandbox.docker_runner.subprocess.run", side_effect=__import__("subprocess").TimeoutExpired(["docker"], 1)):
-        result = DockerRunner().run(["sh", "-c", "sleep 10"], repository_root=Path(tmp_path), timeout=1)
-    assert result.timed_out
+def test_invalid_arguments_and_missing_engine(tmp_path, monkeypatch):
+    runner = DockerRunner()
+    for command, timeout in [([], 1), ("ls", 1), ([1], 1), (["true"], True), (["true"], 121)]:
+        assert runner.run(command, repository_root=tmp_path, timeout=timeout).exit_code == 2
+    monkeypatch.setattr(shutil, "which", lambda _: None)
+    result = runner.run(["true"], repository_root=tmp_path)
+    assert result.exit_code == 127 and "Docker CLI" in result.stderr
 
 
-def test_docker_rejects_invalid_command(tmp_path):
-    result = DockerRunner().run([], repository_root=Path(tmp_path), timeout=1)
-    assert result.exit_code == 2
-
-
-def test_missing_docker_is_structured(tmp_path):
-    with patch("autodev.sandbox.docker_runner.subprocess.run", side_effect=FileNotFoundError("docker missing")):
-        result = DockerRunner().run(["g++", "--version"], repository_root=Path(tmp_path))
-    assert result.exit_code == 127
+def test_output_is_bounded_with_failure_tail():
+    captured = _capture(io.BytesIO(b"start\n" + 40000 * b"x" + b"\nerror"))
+    assert captured.startswith("start\n") and captured.endswith("\nerror")
+    assert "truncated" in captured and len(captured) < 33000

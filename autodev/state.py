@@ -1,5 +1,6 @@
 from enum import Enum
 from typing import Any
+
 from pydantic import BaseModel, Field
 
 
@@ -16,21 +17,24 @@ class Phase(str, Enum):
 class CommandResult(BaseModel):
     stdout: str = ""
     stderr: str = ""
-    exit_code: int | None = None
-    timed_out: bool = False
+    exit_code: int | None = Field(default=None, strict=True)
+    timed_out: bool = Field(default=False, strict=True)
 
 
 class AgentState(BaseModel):
     task: str
     repository_path: str
-    current_phase: Phase = Phase.ANALYZE
-    plan: list[str] = Field(default_factory=list)
+    max_iterations: int = Field(default=16, gt=0)
     iteration: int = 0
-    max_iterations: int = Field(default=5, gt=0)
-    tool_history: list[dict[str, Any]] = Field(default_factory=list)
+    current_phase: Phase = Phase.ANALYZE
+    failure_phase: Phase | None = None
+    plan: list[str] = Field(default_factory=list)
     modified_files: list[str] = Field(default_factory=list)
+    tool_history: list[dict[str, Any]] = Field(default_factory=list)
     last_command_result: CommandResult | None = None
     test_result: CommandResult | None = None
+    verification_runs: int = 0
+    verification_passed: bool = False
     final_status: str = "pending"
     summary: str = ""
     run_id: str = ""
@@ -39,5 +43,3 @@ class AgentState(BaseModel):
     duration_seconds: float | None = None
     llm_calls: int = 0
     tool_calls: int = 0
-    verification_runs: int = 0
-    verification_passed: bool = False

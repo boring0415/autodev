@@ -1,3 +1,9 @@
-from .base import LLMProvider
+from typing import Protocol
 
-__all__ = ["LLMProvider"]
+
+class LLMProvider(Protocol):
+    def generate(self, messages: list[dict[str, str]]) -> str: ...
+
+
+class ProviderError(ValueError):
+    """A provider failure whose message is safe to show to a user."""
