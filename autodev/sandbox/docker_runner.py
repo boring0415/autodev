@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import IO
 
 from ..state import CommandResult as DockerResult
+from ..verification import CTEST_COMMAND, CTestInventory
 from ..workspace import ToolContext
 
 
@@ -41,13 +42,17 @@ def _snapshot(context: ToolContext, destination: Path) -> None:
         Path(directory).chmod(0o755)
 
 
-def _capture(stream: IO[bytes]) -> str:
+def _capture(stream: IO[bytes], inventory: CTestInventory | None = None) -> str:
     # Drain both pipes even after the limit so a verbose child cannot deadlock.
     limit = 16 * 1024
     tail = b""
     head = stream.read(limit)
+    if inventory:
+        inventory.feed(head)
     size = len(head)
     for chunk in iter(lambda: stream.read(limit), b""):
+        if inventory:
+            inventory.feed(chunk)
         size += len(chunk)
         tail = (tail + chunk)[-limit:]
     marker = b"\n... output truncated ...\n" if size > 2 * limit else b""
@@ -112,7 +117,8 @@ class DockerRunner:
             if created.returncode:
                 return DockerResult(stderr=created.stderr.strip() or "Docker could not create the sandbox",
                                     exit_code=125)
-            return DockerRunner._start(name, timeout)
+            inventory = CTestInventory() if argv[-1].endswith(CTEST_COMMAND) else None
+            return DockerRunner._start(name, timeout, inventory)
         except subprocess.TimeoutExpired:
             cleanup = _remove(name)
             return DockerResult(stderr="Docker could not create the sandbox within 60s. " + cleanup,
@@ -122,12 +128,12 @@ class DockerRunner:
             raise
 
     @staticmethod
-    def _start(name: str, timeout: int) -> DockerResult:
+    def _start(name: str, timeout: int, inventory: CTestInventory | None = None) -> DockerResult:
         with subprocess.Popen(["docker", "start", "--attach", name],
                               stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                               stderr=subprocess.PIPE) as process, ThreadPoolExecutor(2) as readers:
             assert process.stdout is not None and process.stderr is not None
-            stdout = readers.submit(_capture, process.stdout)
+            stdout = readers.submit(_capture, process.stdout, inventory)
             stderr = readers.submit(_capture, process.stderr)
             timed_out = False
             try:
@@ -143,5 +149,7 @@ class DockerRunner:
             # --rm handles normal exits, but a failed start can leave a created container.
             cleanup = _remove(name) if timed_out or process.returncode else ""
             errors = [stderr.result(), f"command timed out after {timeout}s" if timed_out else "", cleanup]
-            return DockerResult(stdout=stdout.result(), stderr="\n".join(filter(None, errors)),
+            text = stdout.result()
+            cases = inventory.entries if inventory and "... output truncated ..." in text else None
+            return DockerResult(stdout=text, stderr="\n".join(filter(None, errors)), ctest_cases=cases,
                                 exit_code=None if timed_out else process.returncode, timed_out=timed_out)

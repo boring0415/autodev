@@ -74,7 +74,7 @@ def recent_observations(history: list[dict[str, Any]]) -> list[dict]:
                 entry["error"] = ""
             else:
                 output = {key: shorten(value, 2500) if isinstance(value, str) else value
-                          for key, value in output.items()}
+                          for key, value in output.items() if key != "ctest_cases"}
         elif isinstance(output, list):
             rows = _preview(output)
             if len(rows) < len(output):

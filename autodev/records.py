@@ -54,6 +54,8 @@ class RunRecord(BaseModel):
             if command := state[key]:
                 for field in ("stdout", "stderr"):
                     command[field] = redact(command[field])
+                if command.get("ctest_cases"):
+                    command["ctest_cases"] = [(redact(name), status) for name, status in command["ctest_cases"]]
         atomic_write(self.directory / "run.json", json.dumps(data, ensure_ascii=False) + "\n")
         if self.state.baseline_result or self.state.verification_runs:
             atomic_write(self.directory / "verification.txt", redact(_verification_log(self.state)))

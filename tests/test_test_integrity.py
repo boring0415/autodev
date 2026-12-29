@@ -1,14 +1,17 @@
 """The fixed command must still exercise the project's existing tests."""
 
+import io
 import json
 
 import pytest
 
 from autodev.agent import Agent
+from autodev.feedback import command_view
+from autodev.sandbox.docker_runner import _capture
 from autodev.state import AgentState, CommandResult, Phase
 from autodev.tools.base import ToolResult
 from autodev.tools.registry import default_tools
-from autodev.verification import CMAKE_VERIFY, ctest_problem
+from autodev.verification import CMAKE_VERIFY, CTestInventory, ctest_problem
 from autodev.workspace import ToolContext
 
 
@@ -49,6 +52,54 @@ def test_truncated_output_does_not_require_every_individual_name():
     lines[1] = "... output truncated ..."
     candidate.stdout = "\n".join(lines)
     assert not ctest_problem(candidate, baseline)
+
+
+def test_real_capture_retains_missing_test_in_middle_of_long_output():
+    def capture(label, status):
+        checks = [(f"test_{n:04}_案例", "Passed") for n in range(1000)]
+        checks[500] = (label, status)
+        result = ctest(*checks)
+        cases = CTestInventory()
+        result.stdout = _capture(io.BytesIO((result.stdout + "\n").encode()), cases)
+        result.ctest_cases = cases.entries
+        assert len(cases.entries) == 1000 and label not in result.stdout
+        assert label not in json.dumps(command_view(result), ensure_ascii=False)
+        return result
+
+    before = capture("middle test", "Failed")
+    assert "middle test" in ctest_problem(capture("unrelated", "Passed"), before)
+    assert "middle test" in ctest_problem(capture("middle test", "Skipped"), before)
+    assert not ctest_problem(capture("middle test", "Passed"), before)
+
+
+def test_repeated_ctest_names_are_counted_individually():
+    before = ctest(("same", "Failed"), ("same", "Passed"))
+    assert ctest_problem(ctest(("unrelated", "Passed"), ("same", "Passed")), before)
+    assert not ctest_problem(ctest(("same", "Passed"), ("same", "Passed")), before)
+
+
+def test_unparseable_results_are_not_proof_of_success():
+    run = ctest(("one", "Passed"), ("two", "Passed"))
+    run.stdout = run.stdout.replace("two .........   Passed", "???")
+    assert "incomplete" in ctest_problem(run)
+    run.stdout = "100% tests passed, 0 tests failed out of " + "9" * 9000
+    assert ctest_problem(run)
+
+
+def test_ctest_capture_handles_split_unicode_lines_and_enforces_a_bound():
+    case = "1/1 Test #1: 中文 ....   Passed   0.01 sec\n".encode()
+    inventory = CTestInventory()
+    for byte in case:
+        inventory.feed(bytes([byte]))
+    assert inventory.entries == [("中文", "Passed")]
+    inventory.feed(b"x" * 1_000_000 + b"\n")
+    assert inventory.entries == [("中文", "Passed")]
+    for _ in range(100):
+        inventory.feed(case * 200)
+    assert len(inventory.entries) <= 10_000
+    test = ctest(("only", "Passed"))
+    test.ctest_cases = inventory.entries
+    assert ctest_problem(test)
 
 
 @pytest.mark.parametrize(("path", "content"), [

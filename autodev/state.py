@@ -19,6 +19,8 @@ class CommandResult(BaseModel):
     stderr: str = ""
     exit_code: int | None = Field(default=None, strict=True)
     timed_out: bool = Field(default=False, strict=True)
+    # Only populated for long CTest logs. Never included in model observations.
+    ctest_cases: list[tuple[str, str]] | None = None
 
 
 class FileChange(BaseModel):

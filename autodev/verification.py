@@ -7,14 +7,14 @@ from pathlib import PurePosixPath
 
 from .state import CommandResult
 
+CTEST_COMMAND = "ctest --test-dir /tmp/autodev-build --output-on-failure --no-tests=error"
+
 
 def cmake_verify(source: str = ".") -> str:
     if source.startswith("-"):
         source = "./" + source
-    return (
-        f"cmake -S {shlex.quote(source)} -B /tmp/autodev-build && cmake --build /tmp/autodev-build && "
-        "ctest --test-dir /tmp/autodev-build --output-on-failure --no-tests=error"
-    )
+    return (f"cmake -S {shlex.quote(source)} -B /tmp/autodev-build && "
+            f"cmake --build /tmp/autodev-build && {CTEST_COMMAND}")
 
 
 CMAKE_VERIFY = cmake_verify()
@@ -46,11 +46,38 @@ def protect_tests(name: str, original: str | None, content: str) -> None:
         raise ValueError(f"Existing test file {name} is protected. Fix the implementation or add a new test file.")
 
 
-_SUMMARY = re.compile(r"^[ \t]*(\d+)% tests passed, (\d+) tests failed out of (\d+)[ \t\r]*$", re.M)
+_SUMMARY = re.compile(r"^[ \t]*(\d{1,3})% tests passed, (\d{1,10}) tests failed out of (\d{1,10})[ \t\r]*$", re.M)
 _CASE = re.compile(
     r"^[ \t]*\d+/\d+[ \t]+Test[ \t]+#\d+:[ \t]+(.+?)[ \t]+\.{2,}[ \t]*"
     r"(?:\*{3})?(Passed|Failed|Skipped|Not Run|Exception|Timeout)\b", re.M,
 )
+
+
+class CTestInventory:
+    """Keep names and outcomes before the sandbox trims the middle of a long log."""
+
+    def __init__(self) -> None:
+        self.entries: list[tuple[str, str]] = []
+        self._pending = b""
+        self._remaining = 512 * 1024
+
+    def feed(self, chunk: bytes) -> None:
+        if self._remaining < 0:
+            return
+        lines, _, last = (self._pending + chunk).rpartition(b"\n")
+        self._pending = last[-16384:]
+        if b"Test " in lines:
+            for case in _CASE.finditer(lines.decode("utf-8", errors="replace")):
+                self._remaining -= len(case[1].encode("utf-8"))
+                if self._remaining < 0 or len(self.entries) >= 10_000:
+                    self._remaining = -1
+                    self.entries.clear()  # Never treat a partial inventory as a complete suite.
+                    return
+                self.entries.append((case[1], case[2]))
+
+
+def _cases(result: CommandResult) -> list[tuple[str, str]]:
+    return result.ctest_cases if result.ctest_cases is not None else _CASE.findall(result.stdout)
 
 
 def _last_summary(output: str) -> re.Match | None:
@@ -71,19 +98,23 @@ def ctest_problem(candidate: CommandResult, baseline: CommandResult | None = Non
     percent, failures, total = map(int, summary.groups())
     if not total or failures or percent != 100:
         return "CTest must run a non-empty suite with no failing tests."
-    current = dict(_CASE.findall(candidate.stdout))
-    passed = {name for name, status in current.items() if status == "Passed"}
+    current = _cases(candidate)
+    if len(current) < total and (candidate.ctest_cases is not None or "... output truncated ..." not in candidate.stdout):
+        return "CTest results were incomplete or exceeded the test inventory limit. Check the suite."
+    passed = Counter(name for name, status in current if status == "Passed")
     if not passed:
         return "CTest did not execute any passing tests. Check for skipped or disabled tests."
     if baseline:
-        original = dict(_CASE.findall(baseline.stdout))
-        required = {name for name, status in original.items() if status not in {"Skipped", "Not Run"}}
-        # The Docker runner keeps the head and tail of large output. Compare names only
-        # when the candidate inventory is complete, and always compare the summary count.
-        lost = required - passed if len(current) >= total else required.intersection(current) - passed
+        original = _cases(baseline)
+        before = _last_summary(baseline.stdout)
+        if baseline.ctest_cases is not None and before and len(original) < int(before[3]):
+            return "The original CTest inventory was incomplete. Review the test configuration."
+        required = Counter(name for name, status in original if status not in {"Skipped", "Not Run"})
+        if len(current) < total:  # Older records only have the head and tail of the log.
+            required &= Counter(name for name, _ in current)
+        lost = required - passed
         if lost:
             return "CTest lost or skipped existing tests: " + ", ".join(sorted(lost))[:500]
-        before = _last_summary(baseline.stdout)
         if before and total < int(before[3]):
             return f"CTest test count decreased from {before[3]} to {total}."
     return ""
