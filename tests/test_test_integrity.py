@@ -265,6 +265,33 @@ def test_packaging_metadata_can_change_without_altering_pytest_settings(tmp_path
     assert "renamed" in context.diff()
 
 
+@pytest.mark.parametrize(("filename", "section"), [("setup.cfg", "tool:pytest"), ("tox.ini", "pytest")])
+def test_shared_ini_metadata_may_change_but_discovery_rules_cannot(tmp_path, filename, section):
+    settings = f"[{section}]\ntestpaths = spec\naddopts = -q\n"
+    (tmp_path / filename).write_text("[metadata]\nname=example\n" + settings)
+    context = ToolContext(tmp_path)
+    context.read(filename)
+    context.replace(filename, "example", "updated")
+    with pytest.raises(ValueError, match="pytest settings"):
+        context.replace(filename, "spec", "tests")
+    assert (tmp_path / filename).read_text() == "[metadata]\nname=updated\n" + settings
+
+
+@pytest.mark.parametrize(("filename", "settings"), [
+    ("pytest.ini", ""), (".pytest.ini", "[pytest]\n"), ("pytest.toml", "[pytest]\n"),
+    ("pyproject.toml", '[tool.pytest.ini_options]\ntestpaths=["tests"]\n'),
+    ("setup.cfg", "[tool:pytest]\ntestpaths=tests\n"), ("tox.ini", "[pytest]\ntestpaths=tests\n"),
+])
+def test_new_settings_cannot_replace_the_original_collection_rules(tmp_path, filename, settings):
+    context = ToolContext(tmp_path)
+    with pytest.raises(ValueError, match="pytest settings"):
+        context.edit(filename, settings)
+    assert not (tmp_path / filename).exists()
+    context.edit("pyproject.toml", "[project]\nname='example'\n")
+    context.edit("tests/test_extra.py", "def test_extra(): assert True\n")
+    assert context.changed_files() == ["pyproject.toml", "tests/test_extra.py"]
+
+
 def test_cmake_agent_compares_baseline_even_when_the_candidate_returns_zero(tmp_path):
     source = tmp_path / "src.cpp"
     source.write_text("bug")

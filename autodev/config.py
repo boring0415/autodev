@@ -14,6 +14,7 @@ from .verification import (
     BUILTIN_SUITES,
     CMAKE_VERIFY,
     PYTEST_FILES,
+    PYTEST_SHARED_FILES,
     PYTEST_VERIFY,
     Suite,
     cmake_verify,
@@ -158,9 +159,10 @@ def _pytest_test(name: str) -> bool:
 def _pytest_project(context: ToolContext, files: set[str]) -> bool:
     if files.intersection(PYTEST_FILES):
         return True
-    if "pyproject.toml" not in files:
-        return False
-    try:
-        return isinstance(pytest_settings(context.read("pyproject.toml")), dict)
-    except (OSError, ValueError):
-        return False
+    for name in PYTEST_SHARED_FILES.intersection(files):
+        try:
+            if isinstance(pytest_settings(name, context.read(name)), dict):
+                return True
+        except (OSError, ValueError):
+            continue
+    return False

@@ -136,6 +136,16 @@ def test_pytest_requires_an_explicit_image_and_real_marker(make_repo):
         verification(unknown, Project())
 
 
+@pytest.mark.parametrize(("filename", "section"), [("setup.cfg", "tool:pytest"), ("tox.ini", "pytest")])
+def test_pytest_in_shared_ini_files_needs_an_actual_section(make_repo, filename, section):
+    body = f"[{section}]\ntestpaths = spec\n"
+    repo = make_repo({filename: body, "spec/test_price.py": "def test_price(): assert True"})
+    assert verification(repo, Project(image="tests")) == (PYTEST_VERIFY, "pytest")
+    absent = make_repo({filename: "[metadata]\n# " + body}, "without")
+    with pytest.raises(ValueError, match="--verify-command"):
+        verification(absent, Project(image="tests"))
+
+
 @pytest.mark.parametrize("test_path", ["test_example.py", "tests/test_value.py", "test/unit/value_test.py"])
 def test_python_test_names_can_select_pytest_without_project_config(make_repo, test_path):
     repo = make_repo({test_path: "def test_value(): assert True"})

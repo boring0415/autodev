@@ -1,5 +1,6 @@
 """Preserve the project's existing tests and check automatically selected suites."""
 
+import configparser
 import re
 import shlex
 import tomllib
@@ -13,14 +14,22 @@ from .state import CommandResult
 CTEST_COMMAND = "ctest --test-dir /tmp/autodev-build --output-on-failure --no-tests=error"
 Suite = Literal["CTest", "pytest"]
 PYTEST_FILES = {"pytest.ini", ".pytest.ini", "pytest.toml", ".pytest.toml"}
+_PYTEST_INI = {"setup.cfg": "tool:pytest", "tox.ini": "pytest"}
+PYTEST_SHARED_FILES = {"pyproject.toml", *_PYTEST_INI}
 
 
-def pytest_settings(content: str) -> object:
+def pytest_settings(name: str, content: str) -> object:
+    """Read just the pytest section of shared project metadata, without interpolation."""
     try:
-        tool = tomllib.loads(content).get("tool")
-    except (ValueError, RecursionError):
+        if name == "pyproject.toml":
+            tool = tomllib.loads(content).get("tool")
+            return tool.get("pytest") if isinstance(tool, dict) else None
+        parser = configparser.ConfigParser(interpolation=None)
+        parser.read_string(content)
+        section = _PYTEST_INI[name]
+        return dict(parser[section]) if section in parser else None
+    except (configparser.Error, ValueError, RecursionError):
         return None
-    return tool.get("pytest") if isinstance(tool, dict) else None
 
 
 def cmake_verify(source: str = ".") -> str:
@@ -71,7 +80,7 @@ def _test_inputs(cmake: str) -> set[tuple[str, str]]:
 def _test_source(name: str, path: PurePosixPath, original: str) -> bool:
     stem = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", PurePosixPath(name).stem).casefold()
     if (_TEST_DIRS.intersection(path.parts[:-1]) or _TEST_STEM.search(stem)
-            or path.name == "conftest.py" or path.name in PYTEST_FILES):
+            or path.name == "conftest.py"):
         return True
     if path.suffix not in {".c", ".cpp", ".cc", ".cxx", ".hpp", ".h"}:
         return False
@@ -85,17 +94,19 @@ def _test_source(name: str, path: PurePosixPath, original: str) -> bool:
 
 def protect_tests(name: str, original: str | None, content: str) -> None:
     """Protect conventional test sources, while allowing new tests and build targets."""
+    path = PurePosixPath(name.casefold())
+    # A new configuration can silently exclude a pre-existing test directory.
+    if path.name in PYTEST_FILES or (path.name in PYTEST_SHARED_FILES and
+            pytest_settings(path.name, original or "") != pytest_settings(path.name, content)):
+        raise ValueError("Preserve the project's pytest settings. Add tests in a separate test file.")
     if original is None:
         return
-    path = PurePosixPath(name.casefold())
     if path.name == "cmakelists.txt" or path.suffix == ".cmake":
         if (Counter(_REGISTRATION.findall(original)) - Counter(_REGISTRATION.findall(content))
                 or Counter(_OVERRIDE.findall(content)) - Counter(_OVERRIDE.findall(original))
                 or _test_inputs(original) - _test_inputs(content)):
             raise ValueError("Preserve test registrations, properties and sources. Do not add CTest skip or "
                              "override rules. New tests should return a nonzero exit code on failure.")
-    elif path.name == "pyproject.toml" and pytest_settings(original) != pytest_settings(content):
-        raise ValueError("Preserve the project's pytest settings.")
     elif _test_source(name, path, original):
         raise ValueError(f"Existing test file {name} is protected. Fix the implementation or add a new test file.")
 

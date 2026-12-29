@@ -76,10 +76,12 @@ autodev run "修复空输入时的计算错误，增加回归测试"
 | --- | --- |
 | CMake | 优先根目录的 `CMakeLists.txt`，也能识别唯一的嵌套工程。自动配置、构建并执行 CTest，零用例不能通过。 |
 | 多个 CMake 工程 | 在 Git 根目录运行 `autodev init --cmake-dir "计时 core"`。路径相对仓库根目录。 |
-| pytest | 识别根目录的 pytest 配置或 `pyproject.toml` 中的 `[tool.pytest...]`。无 CMake 工程时，也识别根目录、`test/` 或 `tests/` 下的 `test_*.py` 和 `*_test.py`。需指定本地测试镜像。 |
+| pytest | 识别根目录的 pytest 配置，包括 `pyproject.toml`、`tox.ini` 和 `setup.cfg` 里的 pytest 段。无 CMake 工程时，也识别根目录、`test/` 或 `tests/` 下的 `test_*.py` 和 `*_test.py`。需指定本地测试镜像。 |
 | 其他项目 | 用 `autodev init --image my-tests:local --verify-command "make check"` 指定容器内的命令。请确保检查失败时命令返回非零值。 |
 
 项目设置按 Git 根目录保存在本机，优先顺序为本次命令行参数、已保存的项目选项、自动识别与默认值。`autodev init --reset-project` 清除当前项目的选项，保留全局模型配置。镜像须能离线运行，并提供 `/bin/sh`、`mkdir` 和 `cp`。
+
+AutoDev 会保护已识别的测试文件和测试配置。需要补回归用例时，可以要求它在新文件里添加。若要调整 pytest 用例发现规则，请先自行修改并提交，再运行任务。
 
 <details>
 <summary>给只依赖 Python 标准库和 pytest 的项目准备镜像</summary>

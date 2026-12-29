@@ -74,12 +74,14 @@ def test_pytest_without_config_preserves_original_tests_and_runs_an_added_case(m
                 "def test_exact(): assert blocks(10) == 1\n")
     repo = make_repo({"fees.py": "def blocks(n):\n    return n // 10\n", "tests/test_fees.py": original})
     result, views = repair(repo, "autodev-pytest-sandbox:latest", [
+        tool("edit_file", "pytest.ini", content="[pytest]\naddopts = -k exact\n"),
         tool("read_file", "fees.py"), tool("replace_text", "fees.py", old="n //", new="(n + 9) //"),
         tool("edit_file", "tests/test_zero.py",
              content="from fees import blocks\n\ndef test_boundary(): assert (blocks(0), blocks(1)) == (0, 1)\n"),
         SUBMIT,
     ])
     assert views[0]["baseline"]["exit_code"] == 1 and result["baseline_summary"] == "1 failed, 1 passed"
+    assert "pytest settings" in views[1]["feedback"] and not (repo / "pytest.ini").exists()
     assert result["suite"] == "pytest" and result["test_summary"] == "3 passed"
     assert (repo / "tests/test_fees.py").read_text() == original
     assert not (repo / ".pytest_cache").exists() and not (repo / "__pycache__").exists()
