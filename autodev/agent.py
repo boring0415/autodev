@@ -237,6 +237,8 @@ class Agent:
         state = self.state
         path = arguments.get("path")
         label = name + (" " + path[:200] if isinstance(path, str) else "")
+        if name == "run_command" and state.current_phase == Phase.VERIFY:
+            label = f"Checking candidate {state.verification_runs} in Docker"
         self._event("tool_start", label, tool=name)
         try:
             result = self.tools[name].run(self.context, **arguments)
@@ -277,6 +279,8 @@ class Agent:
         outcome = f"exit {test.exit_code}" if test else "no result"
         if test and test.timed_out:
             outcome = "timed out"
+        elif test and self.compare_ctest and (counts := ctest_summary(test.stdout)):
+            outcome += " · " + counts
         if state.verification_issue:
             state.tool_history[-1]["verification_issue"] = state.verification_issue
             outcome += " rejected: " + state.verification_issue
@@ -314,6 +318,6 @@ class Agent:
                                          "verification", "run_end"}:
             self.checkpoint(self)
         if self.progress and event not in ("llm_call", "run_end") and not (
-            event == "tool_call" and metadata.get("ok")
+            event == "tool_call" and (metadata.get("ok") or state.current_phase == Phase.VERIFY)
         ):
             self.progress(f"[{state.iteration}/{state.max_iterations}] {state.current_phase.value}  {message}")

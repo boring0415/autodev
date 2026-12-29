@@ -7,4 +7,5 @@ __pycache__/
 .autodev/
 .tools/
 build/
+dist/
 benchmarks/**/build/

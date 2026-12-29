@@ -1,0 +1,2 @@
+include ARCHITECTURE.md .dockerignore .env.example
+include scripts/demo_cpp_bug.py tests/conftest.py

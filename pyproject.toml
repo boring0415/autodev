@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "autodev"
-version = "0.1.0"
+dynamic = ["version"]
 description = "A coding agent that edits a local Git repository and verifies changes in Docker"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -19,6 +19,9 @@ test = ["pytest>=8.0"]
 [project.scripts]
 autodev = "autodev.cli:app"
 
+[project.urls]
+Repository = "https://github.com/boring0415/autodev"
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 markers = [
@@ -27,3 +30,14 @@ markers = [
 
 [tool.setuptools.packages.find]
 include = ["autodev*"]
+
+[tool.setuptools.dynamic]
+version = {attr = "autodev.__version__"}
+
+[tool.setuptools.data-files]
+"share/autodev" = ["Dockerfile.sandbox.cpp"]
+"share/autodev/benchmarks/cpp_bug_001" = [
+  "benchmarks/cpp_bug_001/CMakeLists.txt",
+  "benchmarks/cpp_bug_001/average.cpp",
+  "benchmarks/cpp_bug_001/main.cpp",
+]

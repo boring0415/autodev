@@ -30,7 +30,7 @@ def check_image(image: str) -> str:
         image_id = checked(["docker", "image", "inspect", "--format", "{{.Id}}", image])
     except ValueError as exc:
         if "no such image" in str(exc).lower():
-            hint = ("Build it from the AutoDev checkout with "
+            hint = ("Run autodev demo --build or build it from the AutoDev checkout with "
                     "docker build -f Dockerfile.sandbox.cpp -t autodev-cpp-sandbox:latest ."
                     if image == DEFAULT_IMAGE else "Build the image locally or check the image tag.")
             raise ValueError(f"Docker image {image} was not found. {hint}") from exc

@@ -11,6 +11,7 @@ import httpx
 from . import __version__
 from .agent import Agent
 from .config import DEFAULT_IMAGE, Project, Settings, verification
+from .demo import demo
 from .diagnostics import check_image, doctor
 from .feedback import diagnosis
 from .logging import display_text, terminal_text
@@ -188,6 +189,9 @@ def app(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="autodev", description="Edit a local Git repository and verify changes in Docker.")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("version", help="Show installed version")
+    example = commands.add_parser("demo", help="Run a scripted C++ repair with real Docker checks, no API key")
+    example.add_argument("--build", action="store_true", help="Build the bundled C++ sandbox image first")
+    example.add_argument("--prepare", type=Path, metavar="DIR", help="Only create and check a failing fixture in a new directory")
     health = commands.add_parser("doctor", help="Check Git, Docker, image and model settings")
     health.add_argument("--image", help="Check a specific local sandbox image")
     health.add_argument("--repo", type=Path, help="Also check a Git project and its verification settings")
@@ -231,6 +235,8 @@ def app(argv: list[str] | None = None) -> int:
         print(__version__)
         return 0
     try:
+        if args.command == "demo":
+            return demo(args.build, args.prepare)
         if args.command == "doctor":
             return doctor(args.image, args.repo, args.require_model)
         if args.command == "init":
@@ -242,7 +248,7 @@ def app(argv: list[str] | None = None) -> int:
         if args.command == "show":
             return show(args.id, diff=args.diff, verification=args.verification, patch=args.patch, as_json=args.json)
         return run(args)
-    except (ValueError, OSError) as exc:
+    except (ValueError, OSError, RuntimeError) as exc:
         if getattr(args, "json", False):
             print(json.dumps({"error": terminal_text(str(exc))}, ensure_ascii=False))
         else:

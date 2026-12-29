@@ -113,9 +113,10 @@ class RunRecord(BaseModel):
             lines.append(f"Isolated from {self.source_repository} at {self.base_commit[:12]}")
         lines.append(status)
         if state.summary:
-            lines.append(f"{'Model summary' if self.verified else 'Reason'}: {display_text(state.summary)}")
+            lines.append(f"{'Summary' if self.verified else 'Reason'}: {display_text(state.summary)}")
         usage = self.usage
-        turns = f"Model turns: {state.llm_calls}/{state.max_iterations}"
+        label = "Scripted" if self.model == "scripted" and not usage.requests else "Model"
+        turns = f"{label} turns: {state.llm_calls}/{state.max_iterations}"
         if usage.requests:
             turns += f" · {usage.requests} HTTP requests ({usage.retries} retries)"
         if usage.reported_calls:
