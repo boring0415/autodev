@@ -54,6 +54,21 @@ def test_allow_new_tests_and_existing_skips():
     assert not ctest_problem(candidate, CommandResult(exit_code=2, stderr="compilation failed"))
 
 
+def test_ctest_excludes_disabled_cases_but_counts_skips_and_checks_each_outcome():
+    log = ("1/3 Test #1: normal .............   Passed    0.00 sec\n"
+           "2/3 Test #2: disabled ...........***Not Run (Disabled)   0.00 sec\n"
+           "3/3 Test #3: optional ...........***Skipped   0.00 sec\n"
+           "100% tests passed, 0 tests failed out of 2\n")
+    candidate = CommandResult(exit_code=0, stdout=log)
+    assert not ctest_problem(candidate, candidate)
+    for failure in ("Failed", "Timeout", "Exception: SegFault", "Not Run"):
+        assert "conflict" in ctest_problem(CommandResult(exit_code=0, stdout=log.replace("Skipped", failure)))
+    assert "inconsistent" in ctest_problem(CommandResult(exit_code=0, stdout=log.replace("out of 2", "out of 1")))
+    # A previously active case cannot be silently disabled, even with a replacement.
+    baseline = ctest(("normal", "Passed"), ("disabled", "Failed"))
+    assert "disabled" in ctest_problem(candidate, baseline)
+
+
 def test_truncated_output_does_not_require_every_individual_name():
     baseline = ctest(("a", "Passed"), ("b", "Failed"), ("c", "Passed"))
     candidate = ctest(("a", "Passed"), ("b", "Passed"), ("c", "Passed"))

@@ -97,7 +97,7 @@ def protect_tests(name: str, original: str | None, content: str) -> None:
 _SUMMARY = re.compile(r"^[ \t]*(\d{1,3})% tests passed, (\d{1,10}) tests failed out of (\d{1,10})[ \t\r]*$", re.M)
 _CASE = re.compile(
     r"^[ \t]*\d+/\d+[ \t]+Test[ \t]+#\d+:[ \t]+(.+?)[ \t]+\.{2,}[ \t]*"
-    r"(?:\*{3})?(Passed|Failed|Skipped|Not Run|Exception|Timeout)\b", re.M,
+    r"(?:\*{3})?(Passed|Failed|Skipped|Not Run(?: \(Disabled\))?|Exception|Timeout)(?!\w)", re.M,
 )
 
 
@@ -125,7 +125,14 @@ class CTestInventory:
 
 
 def _cases(result: CommandResult) -> list[tuple[str, str]]:
-    return result.ctest_cases if result.ctest_cases is not None else _CASE.findall(result.stdout)
+    cases = result.ctest_cases if result.ctest_cases is not None else _CASE.findall(result.stdout)
+    # CTest includes skipped tests in its total, but excludes explicitly disabled ones.
+    return [(name, status) for name, status in cases if status != "Not Run (Disabled)"]
+
+
+def _partial_record(result: CommandResult) -> bool:
+    """Only older records lack the streamed inventory when the middle of a log was trimmed."""
+    return result.ctest_cases is None and "... output truncated ..." in result.stdout
 
 
 def _last_summary(output: str) -> re.Match | None:
@@ -147,24 +154,27 @@ def ctest_problem(candidate: CommandResult, baseline: CommandResult | None = Non
     if not total or failures or percent != 100:
         return "CTest must run a non-empty suite with no failing tests."
     current = _cases(candidate)
-    if len(current) < total and (candidate.ctest_cases is not None or "... output truncated ..." not in candidate.stdout):
-        return "CTest results were incomplete or exceeded the test inventory limit. Check the suite."
+    if len(current) != total and not _partial_record(candidate):
+        return "CTest results were incomplete, inconsistent or exceeded the inventory limit. Check the suite."
+    if any(status not in ("Passed", "Skipped") for _, status in current):
+        return "Individual CTest failures conflict with the passing summary. Check the suite."
     passed = Counter(name for name, status in current if status == "Passed")
     if not passed:
         return "CTest did not execute any passing tests. Check for skipped or disabled tests."
-    if baseline:
-        original = _cases(baseline)
-        before = _last_summary(baseline.stdout)
-        if baseline.ctest_cases is not None and before and len(original) < int(before[3]):
-            return "The original CTest inventory was incomplete. Review the test configuration."
-        required = Counter(name for name, status in original if status not in {"Skipped", "Not Run"})
-        if len(current) < total:  # Older records only have the head and tail of the log.
-            required &= Counter(name for name, _ in current)
-        lost = required - passed
-        if lost:
-            return "CTest lost or skipped existing tests: " + ", ".join(sorted(lost))[:500]
-        if before and total < int(before[3]):
-            return f"CTest test count decreased from {before[3]} to {total}."
+    if baseline is None:
+        return ""
+    original = _cases(baseline)
+    before = _last_summary(baseline.stdout)
+    if before and len(original) != int(before[3]) and not _partial_record(baseline):
+        return "The original CTest inventory was incomplete. Review the test configuration."
+    required = Counter(name for name, status in original if status != "Skipped")
+    if len(current) < total:
+        required &= Counter(name for name, _ in current)
+    lost = required - passed
+    if lost:
+        return "CTest lost or skipped existing tests: " + ", ".join(sorted(lost))[:500]
+    if before and total < int(before[3]):
+        return f"CTest test count decreased from {before[3]} to {total}."
     return ""
 
 
