@@ -290,6 +290,13 @@ class _Parser(argparse.ArgumentParser):
 
 
 def _parse(argv: list[str]) -> argparse.Namespace | None:
+    # POSIX may expose undecodable bytes as surrogates. Reject them before
+    # a worktree is created for a task that cannot be saved or sent as JSON.
+    try:
+        for value in argv:
+            value.encode("utf-8")
+    except UnicodeEncodeError:
+        raise _UsageError("Use valid UTF-8 for command arguments and paths.") from None
     parser = _Parser(
         prog="autodev", description="Edit a local Git repository and verify changes in Docker.",
         formatter_class=argparse.RawDescriptionHelpFormatter,

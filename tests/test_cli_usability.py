@@ -65,6 +65,14 @@ def test_partial_flag_cannot_silently_override_the_verification_command(cli_home
     assert not (cli_home / ".autodev").exists()
 
 
+def test_invalid_text_cannot_start_a_run_or_create_a_worktree(make_repo, cli_home, monkeypatch, capsys):
+    repo = make_repo({"source.cpp": ""})
+    monkeypatch.chdir(repo)
+    assert app(["run", "task-\udcff", "--worktree", "--json"]) == 2
+    assert "UTF-8" in json.loads(capsys.readouterr().out)["error"]
+    assert not (cli_home / ".autodev").exists()
+
+
 @pytest.mark.parametrize("args", [
     ["--api-key", "fake-key-on-cli"], ["--api-key=fake-key-on-cli"], ["--secret", "fake-key-on-cli"],
 ])
