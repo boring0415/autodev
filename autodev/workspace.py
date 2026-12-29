@@ -15,6 +15,7 @@ from pathlib import Path, PureWindowsPath
 from .privacy import check_public
 from .repository import changes, git, head, output
 from .state import FileChange
+from .storage import open_regular
 from .verification import protect_tests
 
 if sys.version_info >= (3, 13):
@@ -41,7 +42,7 @@ def _excluded(name: str) -> bool:
 
 
 def _text(path: Path) -> str:
-    with path.open("rb") as stream:
+    with open_regular(path) as stream:
         data = stream.read(MAX_TEXT + 1)
     if len(data) > MAX_TEXT or b"\0" in data:
         raise ValueError("expected a UTF-8 text file up to 128 KiB")

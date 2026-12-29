@@ -1,6 +1,5 @@
 import os
 import shutil
-import stat
 import subprocess
 import tempfile
 import uuid
@@ -11,25 +10,25 @@ from typing import IO
 from ..feedback import primary_diagnostics
 from ..privacy import api_key, check_public, child_env
 from ..state import CommandResult as DockerResult
+from ..storage import open_regular
 from ..verification import CTEST_COMMAND, CTestInventory
 from ..workspace import ToolContext
 
 
-def _snapshot(context: ToolContext, destination: Path) -> None:
+def _snapshot(context: ToolContext, destination: Path) -> dict[str, os.stat_result]:
     """Publish only ordinary, visible files into the container's read-only input."""
     remaining = 128 * 1024**2
     key = api_key().encode("utf-8")
     names = context.files()
+    inputs = {}
     if len(names) > 10000:
         raise ValueError("sandbox snapshot exceeds 10,000 files")
     for name in names:
         source = context.safe_path(name)
         target = destination / name
         target.parent.mkdir(parents=True, exist_ok=True)
-        with source.open("rb") as stream, target.open("wb") as copy:
-            info = os.fstat(stream.fileno())
-            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-                raise ValueError(f"file changed during snapshot: {name}")
+        with open_regular(source) as stream, target.open("wb") as copy:
+            info = inputs[name] = os.fstat(stream.fileno())
             remaining -= info.st_size
             if remaining < 0:
                 raise ValueError("sandbox snapshot exceeds 128 MiB")
@@ -49,6 +48,20 @@ def _snapshot(context: ToolContext, destination: Path) -> None:
     # Input is mounted for an unprivileged container user, even with host umask 077.
     for directory, _, _ in os.walk(destination):
         Path(directory).chmod(0o755)
+    return inputs
+
+
+def _check_inputs(root: Path, inputs: dict[str, os.stat_result]) -> None:
+    """A passing test of stale bytes is not a passing test of the current checkout."""
+    for name, before in inputs.items():
+        try:
+            current = (root / name).lstat()
+        except OSError:
+            raise ValueError(f"Cannot recheck {name} after the sandbox command. Review the working tree.") from None
+        if (not os.path.samestat(before, current) or before.st_mtime_ns != current.st_mtime_ns
+                or before.st_ctime_ns != current.st_ctime_ns or before.st_size != current.st_size
+                or before.st_mode != current.st_mode or current.st_nlink != 1):
+            raise ValueError(f"{name} changed during the sandbox command. Review your changes and recheck.")
 
 
 def _capture(stream: IO[bytes], inventory: CTestInventory | None = None) -> str:
@@ -121,7 +134,7 @@ class DockerRunner:
                 source = Path(directory) / "src"
                 source.mkdir(mode=0o755)
                 context = repository_root if isinstance(repository_root, ToolContext) else ToolContext(repository_root)
-                _snapshot(context, source)
+                inputs = _snapshot(context, source)
                 argv = [
                     "docker", "create", "--rm", "--name", name, "--pull", "never",
                     "--network", "none", "--cpus", "1", "--memory", "512m", "--pids-limit", "128",
@@ -132,7 +145,10 @@ class DockerRunner:
                     'mkdir /tmp/work && cd /tmp/work && cp -R /source/. . && exec "$@"',
                     "autodev", *command,
                 ]
-                return self._execute(argv, name, timeout)
+                result = self._execute(argv, name, timeout)
+                if result.succeeded:
+                    _check_inputs(context.repository_root, inputs)
+                return result
         except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
             return DockerResult(stderr=str(exc), exit_code=125)
 

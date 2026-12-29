@@ -22,6 +22,7 @@ from .repository import (
     add_worktree,
     changes,
     clean_repository,
+    head,
     remove_unused_worktree,
     repository_root,
 )
@@ -106,6 +107,7 @@ def verify_only(args: argparse.Namespace) -> int:
     repo = repository_root(target or Path.cwd(), discover=target is None)
     with workspace_lock(repo):
         context = None
+        before = None
         if saved:
             context = ToolContext(repo)
             context.restore(saved.base_commit, saved.files)
@@ -113,9 +115,11 @@ def verify_only(args: argparse.Namespace) -> int:
             reference = saved.state.first_suite_result or saved.state.baseline_result
             print(f"Rechecking {saved.state.run_id[:10]} without changing its recorded result.")
         else:
-            if "??" in changes(repo).values():
+            dirty = changes(repo)
+            if "??" in dirty.values():
                 raise ValueError("Untracked files cannot be included in verification. "
                                  "Use a clean checkout or 'autodev verify --run ID' for recorded edits.")
+            before = head(repo), dirty
             project = Settings.load().project(repo, **options)
             command, suite = verification(repo, project)
             image = project.image or DEFAULT_IMAGE
@@ -124,6 +128,8 @@ def verify_only(args: argparse.Namespace) -> int:
         result = runner.run(["sh", "-lc", command], repository_root=context or repo, timeout=120)
         if context:
             context.check_edits()
+        elif result.succeeded and before != (head(repo), changes(repo)):
+            raise ValueError("The Git working tree changed during verification. Review it and rerun the check.")
     print(terminal_text((result.stdout + "\n" + result.stderr).strip()))
     if not result.succeeded:
         print("Verification timed out." if result.timed_out else f"Verification failed (exit {result.exit_code}).")

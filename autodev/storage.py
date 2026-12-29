@@ -2,6 +2,7 @@
 
 import hashlib
 import os
+import stat
 import tempfile
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -41,10 +42,26 @@ def atomic_write(path: Path, text: str) -> None:
         Path(temporary).unlink(missing_ok=True)
 
 
+@contextmanager
+def open_regular(path: Path) -> Iterator[IO[bytes]]:
+    """Check the opened file too. A path may have changed since the visibility check."""
+    before = path.lstat()
+    if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1:
+        raise ValueError(f"Missing or unsafe file: {path.name}")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    with os.fdopen(os.open(path, flags | getattr(os, "O_BINARY", 0)), "rb") as stream:
+        opened = os.fstat(stream.fileno())
+        if not os.path.samestat(before, opened) or opened.st_nlink != 1:
+            raise ValueError(f"File changed before opening: {path.name}")
+        yield stream
+        after = os.fstat(stream.fileno())
+        if after.st_mtime_ns != opened.st_mtime_ns or after.st_size != opened.st_size:
+            raise ValueError(f"File changed during read: {path.name}")
+
+
 def read_data(path: Path) -> bytes:
-    if path.is_symlink() or not path.is_file() or path.stat().st_nlink != 1:
-        raise ValueError(f"Missing or unsafe AutoDev file: {path.name}")
-    return path.read_bytes()
+    with open_regular(path) as stream:
+        return stream.read()
 
 
 def project_key(repo: Path) -> str:
