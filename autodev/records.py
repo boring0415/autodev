@@ -13,7 +13,7 @@ from .agent import Agent
 from .logging import display_text
 from .privacy import redact
 from .providers.openai_compatible import Usage
-from .state import AgentState, FileChange, Phase
+from .state import AgentState, CommandResult, FileChange, Phase
 from .storage import atomic_write, home, read_data, run_active
 from .verification import Suite, suite_problem, suite_summary
 
@@ -41,6 +41,10 @@ class RunRecord(BaseModel):
         return "running" if self.state.final_status == "pending" else self.state.final_status
 
     @property
+    def scripted(self) -> bool:
+        return self.model == "scripted" and Path(self.state.repository_path) == self.directory / "repo"
+
+    @property
     def verified(self) -> bool:
         state, test = self.state, self.state.test_result
         return (self.status == "verified" and state.current_phase == Phase.FINISH and state.verification_passed
@@ -59,13 +63,13 @@ class RunRecord(BaseModel):
             atomic_write(self.directory / name, text)
             self.evidence[name] = digest
 
-    def capture(self, agent: Agent) -> None:
+    def capture(self, agent: Agent, *, independent: CommandResult | None = None) -> None:
         """Write complete snapshots. An interrupted write must not corrupt a prior checkpoint."""
         files = agent.context.checkpoint()
         if files != self.files or "final.diff" not in self.evidence:
             self._save_evidence("final.diff", agent.context.diff())
             self.files = files
-        if (self.state.baseline_result or self.state.verification_runs) and (log := _verification_log(self.state)):
+        if log := _verification_log(self.state, independent):
             self._save_evidence("verification.txt", redact(log))
         if self.status != "running":
             atomic_write(self.directory / "summary.txt", self.summary() + "\n")
@@ -159,7 +163,7 @@ class RunRecord(BaseModel):
         if state.summary:
             lines.append(f"{'Summary' if self.verified else 'Reason'}: {display_text(state.summary)}")
         usage = self.usage
-        label = "Scripted" if self.model == "scripted" and not usage.requests else "Model"
+        label = "Scripted" if self.scripted else "Model"
         turns = f"{label} turns: {state.llm_calls}/{state.max_iterations}"
         if usage.requests:
             turns += f" · {usage.requests} HTTP requests ({usage.retries} retries)"
@@ -180,7 +184,7 @@ class RunRecord(BaseModel):
         return redact("\n".join(lines))
 
 
-def _verification_log(state: AgentState) -> str:
+def _verification_log(state: AgentState, independent: CommandResult | None = None) -> str:
     lines = []
     if baseline := state.baseline_result:
         lines.extend([f"Baseline: exit {baseline.exit_code}, timed out: {baseline.timed_out}",
@@ -194,6 +198,9 @@ def _verification_log(state: AgentState) -> str:
                       command.get("stdout", ""), command.get("stderr") or result["error"] or ""])
         if issue := call.get("verification_issue"):
             lines.append("Rejected: " + issue)
+    if independent:
+        lines.extend([f"Independent verification: exit {independent.exit_code}, timed out: {independent.timed_out}",
+                      independent.stdout, independent.stderr])
     return "\n".join(lines) + "\n" if lines else ""
 
 

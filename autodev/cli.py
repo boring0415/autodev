@@ -171,6 +171,8 @@ def run(args: argparse.Namespace) -> int:
         parent = saved_run(args.id)
         if parent.verified:
             raise ValueError("This task was already verified. Review it with 'autodev show'.")
+        if parent.scripted:
+            raise ValueError("Restart this scripted demo with 'autodev demo'. It does not use the model API.")
         source = Path(parent.source_repository)
         repo = repository_root(Path(parent.state.repository_path))
         task = parent.state.task

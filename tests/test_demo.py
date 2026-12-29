@@ -58,9 +58,53 @@ def test_demo_uses_only_packaged_assets_and_offline_replies(tmp_path, cli_home, 
     assert record.model == "scripted" and record.verified and record.usage.requests == 0
     assert record.state.verification_runs == 2 and record.state.llm_calls == 8
     assert app(["history"]) == 0 and "demo [scripted]" in capsys.readouterr().out
+    assert app(["show", "--verification"]) == 0
+    assert "Independent verification: exit 0" in capsys.readouterr().out
     assert app(["show", "--diff"]) == 0
     assert demo.FIXED in capsys.readouterr().out
     assert json.loads((directory / "independent-verification.json").read_text())["exit_code"] == 0
+
+
+@pytest.mark.parametrize(("failure", "expected"), [
+    ("baseline", "failed"), ("interrupt", "interrupted"), ("regression", "failed"),
+])
+def test_scripted_failures_have_readable_evidence_and_cannot_start_a_model(
+    cli_home, monkeypatch, capsys, failure, expected,
+):
+    monkeypatch.setattr(demo, "check_image", lambda _: "pinned")
+    attempts = []
+
+    def run(self, command, **kwargs):
+        live = RunRecord.read(run_directories()[0])
+        assert live.status == "running" and not live.verified
+        attempts.append(live.state.activity)
+        if failure == "baseline":
+            return CommandResult(exit_code=125, stderr="cannot mount snapshot")
+        if failure == "interrupt" and len(attempts) == 3:
+            raise KeyboardInterrupt
+        if len(attempts) == 3:
+            return CommandResult(stdout="1/1 Test #1: fractional ...   Passed\n"
+                                        "100% tests passed, 0 tests failed out of 1", exit_code=0)
+        return CommandResult(stdout="1/1 Test #1: fractional ...***Failed\nfractional: expected 1.5, got 1\n"
+                                    "0% tests passed, 1 tests failed out of 1", exit_code=8)
+
+    monkeypatch.setattr(DockerRunner, "run", run)
+    assert app(["demo"]) == 1
+    output = capsys.readouterr()
+    directory, = run_directories()
+    record = RunRecord.read(directory)
+    assert record.status == expected and not record.verified and record.scripted
+    assert record.usage.requests == 0
+    assert json.loads((directory / "run.jsonl").read_text().splitlines()[-1])["status"] == expected
+    assert app(["show", "--verification"]) == 0
+    evidence = capsys.readouterr().out
+    if failure == "baseline":
+        assert "cannot mount snapshot" in output.err and "cannot mount snapshot" in evidence
+    if failure == "regression":
+        assert len(attempts) == 4 and "independent" in attempts[-1]
+        assert "Independent verification: exit 8" in evidence
+    assert app(["resume", directory.name]) == 1
+    assert "autodev demo" in capsys.readouterr().err
 
 
 def test_prepare_refuses_an_existing_destination(tmp_path, cli_home, monkeypatch):
@@ -71,6 +115,34 @@ def test_prepare_refuses_an_existing_destination(tmp_path, cli_home, monkeypatch
     assert app(["demo", "--prepare", str(target)]) == 1
     assert list(target.iterdir()) == [target / "original"]
     assert (target / "original").read_text() == "user"
+
+
+def test_prepare_refuses_a_dangling_link_before_building_an_image(tmp_path, cli_home, monkeypatch):
+    link = tmp_path / "destination"
+    try:
+        link.symlink_to(tmp_path / "other", target_is_directory=True)
+    except OSError:
+        pytest.skip("symlinks unavailable")
+    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: pytest.fail("Build should not start"))
+    assert app(["demo", "--prepare", str(link), "--build"]) == 1
+    assert link.is_symlink() and not (tmp_path / "other").exists()
+
+
+def test_legacy_repair_does_not_replace_an_existing_patch_or_append_to_a_link(tmp_path):
+    patch = tmp_path / "final.diff"
+    patch.write_text("my unfinished patch")
+    with pytest.raises(ValueError, match="existing repair outputs"):
+        demo.repair(tmp_path, "pinned")
+    assert patch.read_text() == "my unfinished patch"
+    root = tmp_path / "prepared"
+    root.mkdir()
+    try:
+        (root / "report.txt").hardlink_to(patch)
+    except OSError:
+        pytest.skip("hard links unavailable")
+    with pytest.raises(ValueError, match="unsafe"):
+        demo.repair(root, "pinned")
+    assert patch.read_text() == "my unfinished patch"
 
 
 def test_missing_assets_are_an_actionable_error(tmp_path, monkeypatch):

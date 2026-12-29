@@ -32,7 +32,7 @@ def history(limit: int, repo: Path | None, as_json: bool) -> int:
             details = record.details()
             row = {key: details[key] for key in ("id", "status", "started_at", "repository", "source_repository", "task",
                                                  "modified_files", "model_turns", "duration_seconds")}
-            row["scripted"] = record.model == "scripted" and not record.usage.requests
+            row["scripted"] = record.scripted
         except (OSError, ValueError):
             if repo:
                 continue
