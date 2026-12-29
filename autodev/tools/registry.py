@@ -7,27 +7,33 @@ from ..workspace import MAX_TEXT, ToolContext
 from .base import Tool, ToolResult
 
 
-def list_files(ctx: ToolContext, *, path: str | None = None) -> ToolResult:
-    return ToolResult(True, ctx.files(path))
+def list_files(ctx: ToolContext, *, path: str | None = None, pattern: str | None = None) -> ToolResult:
+    return ToolResult(True, ctx.files(path, pattern))
 
 
 def read_file(ctx: ToolContext, *, path: str, start_line: int = 1, end_line: int | None = None) -> ToolResult:
     return ToolResult(True, ctx.read_window(path, start_line, end_line))
 
 
-def search_code(ctx: ToolContext, *, query: str, path: str | None = None) -> ToolResult:
+def search_code(ctx: ToolContext, *, query: str, path: str | None = None,
+                pattern: str | None = None) -> ToolResult:
     if not isinstance(query, str) or not query:
         raise ValueError("query must be non-empty text")
     matches = []
-    for name in ctx.files(path):
+    for name in ctx.files(path, pattern):
         try:
             with ctx.safe_path(name).open("rb") as stream:
                 data = stream.read(MAX_TEXT + 1)
             if len(data) > MAX_TEXT or b"\0" in data:
                 continue
             for number, line in enumerate(data.decode("utf-8").split("\n"), 1):
-                if query in line:
-                    matches.append({"path": name, "line": number, "text": line.rstrip("\r")[:512]})
+                if (column := line.find(query)) >= 0:
+                    text = line.rstrip("\r")
+                    start = max(0, min(column - 120, len(text) - 512))
+                    match = {"path": name, "line": number, "text": text[start:start + 512]}
+                    if len(text) > 512:
+                        match.update(column=column + 1, truncated=True)
+                    matches.append(match)
                     if len(matches) == 100:
                         return ToolResult(True, matches)
         except (OSError, ValueError):

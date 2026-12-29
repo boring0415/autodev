@@ -22,7 +22,7 @@ def shorten(text: str, limit: int) -> str:
 def recorded_arguments(arguments: dict) -> dict:
     """Keep locations and diagnostic commands, never duplicate edit bodies."""
     recorded = {}
-    for key in ("path", "query", "start_line", "end_line", "command", "timeout"):
+    for key in ("path", "pattern", "query", "start_line", "end_line", "command", "timeout"):
         if key in arguments:
             value = arguments[key]
             text = str(value)
@@ -42,8 +42,7 @@ def command_view(result: CommandResult) -> dict:
             "stdout": shorten(result.stdout, 4000), "stderr": shorten(result.stderr, 4000)}
 
 
-def _preview(rows: list) -> list:
-    budget = 5500
+def _preview(rows: list, budget: int = 5500) -> list:
     for index, row in enumerate(rows):
         budget -= len(json.dumps(row, ensure_ascii=False)) + 2
         if budget < 0:
@@ -51,7 +50,36 @@ def _preview(rows: list) -> list:
     return rows
 
 
-def recent_observations(history: list[dict[str, Any]]) -> list[dict]:
+def _file_overview(names: list[str], task: str, scope: str | None) -> tuple[list, list]:
+    """A long first directory should not displace the task's sources or other subtrees."""
+    prefix = Path(scope).as_posix() + "/" if scope else ""
+    folders: dict[str, list[str]] = {}
+    roots, manifests = [], []
+    relevant: list[tuple[int, str]] = []
+    task = task[:4096].casefold()
+    for name in names:
+        folder, sep, _ = name.removeprefix(prefix).partition("/")
+        if sep:
+            folders.setdefault(folder, []).append(name)
+        else:
+            roots.append(name)
+        filename = name.rpartition("/")[2]
+        if filename in {"README.md", "CMakeLists.txt", "Makefile", "pyproject.toml", "pytest.ini"}:
+            manifests.append(name)
+        stem = filename.rpartition(".")[0] or filename
+        stem = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", stem)
+        words = re.findall(r"[a-z0-9]{3,}|[\u4e00-\u9fff]{2,}", stem.casefold())
+        if score := max((len(word) for word in words if word in task), default=0):
+            relevant.append((-score, name))
+    directories = _preview([{"path": (prefix + key).removeprefix("./"), "files": len(group)}
+                            for key, group in folders.items()], 1100)
+    samples = [group[i] for i in range(4) for group in folders.values() if i < len(group)]
+    matches = [name for _, name in sorted(relevant)[:24]]
+    ranked = list(dict.fromkeys(matches + manifests[:16] + roots[:24] + samples))
+    return _preview(ranked, 4300), directories
+
+
+def recent_observations(history: list[dict[str, Any]], task: str = "") -> list[dict]:
     recent = []
     changed = set()
     shown_read = False
@@ -79,6 +107,10 @@ def recent_observations(history: list[dict[str, Any]]) -> list[dict]:
             rows = _preview(output)
             if len(rows) < len(output):
                 entry.update(truncated=True, total=len(output))
+                if name == "list_files":
+                    rows, entry["directories"] = _file_overview(output, task, path)
+            if name == "search_code" and len(output) == 100:
+                entry["match_limit"] = 100
             output = rows
         elif isinstance(output, str):
             output = shorten(output, 6000)

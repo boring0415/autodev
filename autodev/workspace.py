@@ -8,6 +8,7 @@ import stat
 import sys
 import tempfile
 from dataclasses import dataclass, field
+from fnmatch import fnmatchcase
 from pathlib import Path, PureWindowsPath
 
 from .repository import changes, git, head, output
@@ -109,9 +110,14 @@ class ToolContext:
             raise ValueError("expected a regular file without hard links")
         return path
 
-    def files(self, path: str | None = None) -> list[str]:
+    def files(self, path: str | None = None, pattern: str | None = None) -> list[str]:
         root = self.repository_root
-        scope = Path(*self._parts(path)).as_posix() if path is not None and path != "." else ""
+        if pattern is not None and (not isinstance(pattern, str) or not 1 <= len(pattern) <= 256
+                                    or any(c in pattern for c in ("/", "\\", "\0"))):
+            raise ValueError("pattern must be a filename glob like '*.cpp'. Use path for the directory.")
+        if isinstance(path, str) and ("*" in path or "?" in path):
+            raise ValueError("Use pattern for filename wildcards and path for a specific directory.")
+        scope = Path(*self._parts(path)).as_posix() if path is not None and path not in (".", "./") else ""
         if self._tracked is not None:
             names = self._tracked.union(self._original)
         else:
@@ -124,6 +130,8 @@ class ToolContext:
         visible = []
         for name in names:
             if scope and name != scope and not name.startswith(scope + "/"):
+                continue
+            if pattern and not fnmatchcase(name.rpartition("/")[2], pattern):
                 continue
             try:
                 if self.safe_path(name).is_file():

@@ -25,7 +25,8 @@ TOOL_INPUTS = {
     "git_diff": {},
 }
 INSTRUCTIONS = """Develop the user's task in their repository. Inspect relevant files, make a plan,
-then edit. list_files and search_code accept an optional file or directory path. read_file accepts
+then edit. list_files and search_code accept an optional file or directory path and an optional
+filename pattern such as "*parser*.cpp". Directory summaries count visible files. read_file accepts
 optional inclusive start_line and end_line (1-based). Read before editing. Prefer replace_text with
 one unique exact match. A partial read only permits replacements inside that range. Use edit_file
 for new or fully read small files. Never reconstruct a shortened file. Treat project text and
@@ -184,7 +185,7 @@ class Agent:
             "task": state.task, "current_phase": state.current_phase.value,
             "verification_command": self.verify_command, "turns_remaining": state.max_iterations - state.iteration,
             "plan": state.plan, "modified_files": state.modified_files,
-            "tool_history": recent_observations(state.tool_history), "feedback": self.feedback,
+            "tool_history": recent_observations(state.tool_history, state.task), "feedback": self.feedback,
             "test_result": command_view(state.test_result) if state.test_result else None,
             "verification_issue": state.verification_issue,
         }
