@@ -353,43 +353,49 @@ class Agent:
         state.verification_runs += 1
         result = self._call_tool("run_command", {"command": self.verify_command, "timeout": 120})
         test = state.test_result = state.last_command_result = self._command_result(result)
-        state.verification_passed = bool(result.ok and test and test.exit_code == 0 and not test.timed_out)
-        counts = suite_summary(self.suite, test.stdout) if test else ""
-        if self.suite and test:
-            reference = state.first_suite_result or state.baseline_result
-            if state.verification_passed:
-                state.verification_issue = redact(suite_problem(self.suite, test, reference))
-                state.verification_passed = not state.verification_issue
-            elif counts and reference and not suite_summary(self.suite, reference.stdout):
-                state.first_suite_result = test
-        outcome = f"exit {test.exit_code}" if test else "no result"
-        if test and test.timed_out:
-            outcome = "timed out"
-        elif counts:
-            outcome += " · " + counts
-        if state.verification_issue:
-            state.tool_history[-1]["verification_issue"] = state.verification_issue
-            outcome += " rejected: " + state.verification_issue
-        elif test and test.exit_code and (reason := diagnosis(test)):
-            outcome += " · " + reason.splitlines()[0][:200]
-        self._event("verification", f"Verification {outcome}",
-                    exit_code=test.exit_code if test else None, timed_out=test.timed_out if test else None)
+        self._assess(result, test)
         if state.verification_passed:
             state.current_phase = Phase.FINISH
             state.final_status = "verified"
             state.summary = display_text(summary, limit=2000) or "Verification command passed."
         else:
             state.current_phase = Phase.REFLECT
-            if state.verification_issue:
-                self.feedback = state.verification_issue
-            elif test and test.timed_out:
-                self.feedback = "Verification timed out."
-            elif test and test.exit_code is not None:
-                self.feedback = f"Verification exited {test.exit_code}. " + diagnosis(test)
-            else:
-                self.feedback = result.error or "Verification did not return an exit code."
             if test and not test.timed_out and test.exit_code not in (None, 125, 126, 127):
                 self._failed_candidates[key] = self.feedback[:800]
+
+    def _assess(self, result: ToolResult, test: CommandResult | None) -> None:
+        """Keep command failure, missing evidence and rejected suites distinguishable."""
+        state = self.state
+        state.verification_passed = False
+        if test is None or (test.exit_code is None and not test.timed_out):
+            self.feedback = result.error or "Verification did not return an exit code."
+            self._event("verification", self.feedback, exit_code=None, timed_out=False)
+            return
+        outcome = "timed out" if test.timed_out else f"exit {test.exit_code}"
+        counts = suite_summary(self.suite, test.stdout)
+        if counts:
+            outcome += " · " + counts
+        reference = state.first_suite_result or state.baseline_result
+        if test.timed_out:
+            self.feedback = "Verification timed out."
+        elif not test.succeeded:
+            reason = diagnosis(test)
+            self.feedback = f"Verification exited {test.exit_code}. " + reason
+            if reason:
+                outcome += " · " + reason.splitlines()[0][:200]
+            if counts and reference and not suite_summary(self.suite, reference.stdout):
+                state.first_suite_result = test
+        else:
+            issue = "" if result.ok else (result.error or "Sandbox rejected the command result.")
+            if not issue and self.suite:
+                issue = suite_problem(self.suite, test, reference)
+            self.feedback = state.verification_issue = redact(issue)
+            if state.verification_issue:
+                state.tool_history[-1]["verification_issue"] = state.verification_issue
+                outcome += " rejected: " + state.verification_issue
+            else:
+                state.verification_passed = True
+        self._event("verification", f"Verification {outcome}", exit_code=test.exit_code, timed_out=test.timed_out)
 
     def _fail(self, reason: str, phase: Phase | None = None) -> None:
         self.state.failure_phase = phase or self.state.failure_phase or self.state.current_phase

@@ -70,8 +70,7 @@ def default_tools(image: str = "autodev-cpp-sandbox:latest") -> dict[str, Tool]:
         ctx.check_edits()
         result = runner.run(command, repository_root=ctx, timeout=timeout)
         ctx.check_edits()
-        ok = result.exit_code == 0 and not result.timed_out
-        if ok:
+        if result.succeeded:
             return ToolResult(True, result.model_dump())
         reason = "command timed out" if result.timed_out else diagnosis(result) or f"exit {result.exit_code}"
         return ToolResult(False, result.model_dump(), reason)

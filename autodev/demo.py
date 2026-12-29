@@ -165,7 +165,7 @@ def repair(directory: Path, image: str, *, verbose: bool = True) -> Agent:
         raise RuntimeError(f"Repair failed: {result.summary}. Inspect {directory / 'agent-state.json'}")
 
     independent = CommandResult(**check_build(directory, "independent-verification", image, verbose))
-    if independent.exit_code != 0 or independent.timed_out or ctest_problem(independent, state.baseline_result):
+    if not independent.succeeded or ctest_problem(independent, state.baseline_result):
         raise RuntimeError("Independent final verification failed")
     summary = (f"cpp_bug_001 verified with scripted replies in {result.iteration} turns.\n"
                f"CTest exits: baseline {baseline['exit_code']}, candidates "

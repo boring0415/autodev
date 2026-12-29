@@ -125,7 +125,7 @@ def verify_only(args: argparse.Namespace) -> int:
         if context:
             context.check_edits()
     print(terminal_text((result.stdout + "\n" + result.stderr).strip()))
-    if result.timed_out or result.exit_code != 0:
+    if not result.succeeded:
         print("Verification timed out." if result.timed_out else f"Verification failed (exit {result.exit_code}).")
         return 1
     if suite and (problem := suite_problem(suite, result, reference)):

@@ -22,6 +22,11 @@ class CommandResult(BaseModel):
     # Only populated for long CTest logs. Never included in model observations.
     ctest_cases: list[tuple[str, str]] | None = None
 
+    @property
+    def succeeded(self) -> bool:
+        """Process status only. Accepting a patch also requires the independent suite checks."""
+        return self.exit_code == 0 and not self.timed_out
+
 
 class FileChange(BaseModel):
     """Enough to match a previous edit without storing another copy of the source."""

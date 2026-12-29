@@ -58,6 +58,13 @@ def test_untrustworthy_command_result_cannot_pass(tmp_path, response):
     assert "Iteration limit" in state.summary
 
 
+def test_zero_exit_cannot_overrule_a_runner_rejection(tmp_path):
+    state, _ = run(tmp_path, [tool("edit_file", path="a", content="fix"), FINISH],
+                   ToolResult(False, {"exit_code": 0}, "snapshot changed"))
+    assert not state.verification_passed and state.verification_issue == "snapshot changed"
+    assert "snapshot changed" in state.summary and "exited 0" not in state.summary
+
+
 @pytest.mark.parametrize("attempt", [
     FINISH,
     {"action": "finish", "status": "verified"},

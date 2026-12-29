@@ -45,7 +45,7 @@ class RunRecord(BaseModel):
         state, test = self.state, self.state.test_result
         return (self.status == "verified" and state.current_phase == Phase.FINISH and state.verification_passed
                 and bool(self.files) and state.verification_runs > 0 and not state.verification_issue
-                and test is not None and test.exit_code == 0 and not test.timed_out)
+                and test is not None and test.succeeded)
 
     @property
     def elapsed(self) -> float | None:
