@@ -9,6 +9,8 @@ from .state import CommandResult
 
 
 def cmake_verify(source: str = ".") -> str:
+    if source.startswith("-"):
+        source = "./" + source
     return (
         f"cmake -S {shlex.quote(source)} -B /tmp/autodev-build && cmake --build /tmp/autodev-build && "
         "ctest --test-dir /tmp/autodev-build --output-on-failure --no-tests=error"

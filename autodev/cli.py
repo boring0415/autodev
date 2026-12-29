@@ -2,8 +2,6 @@
 
 import argparse
 import json
-import os
-import subprocess
 import sys
 from pathlib import Path
 from uuid import uuid4
@@ -12,59 +10,72 @@ import httpx
 
 from . import __version__
 from .agent import Agent
+from .config import DEFAULT_IMAGE, Settings, verification
+from .diagnostics import check_image, doctor
 from .feedback import diagnosis
 from .logging import display_text, terminal_text
-from .providers.openai_compatible import OpenAICompatibleProvider
 from .records import RunRecord, select_run
-from .repository import clean_repository, repository_root
+from .repository import changes, clean_repository, repository_root
 from .review import history, show
+from .sandbox.docker_runner import DockerRunner
 from .state import AgentState
-from .storage import private_directory, workspace_lock
+from .storage import home, private_directory, workspace_lock
 from .tools.registry import default_tools
-from .verification import CMAKE_VERIFY
-
-DEFAULT_IMAGE = "autodev-cpp-sandbox:latest"
-MODEL_SETTINGS = ("LLM_BASE_URL", "LLM_MODEL", "LLM_API_KEY")
+from .verification import CMAKE_VERIFY as CMAKE_VERIFY
+from .verification import ctest_problem
 
 
-def checked(command: list[str], cwd: Path | None = None) -> str:
+def project_options(args: argparse.Namespace) -> dict:
+    return {key: getattr(args, key, None) for key in ("image", "verify_command", "cmake_dir", "max_iterations")}
+
+
+def initialize(args: argparse.Namespace) -> int:
+    settings = Settings.load()
+    if args.base_url is not None:
+        settings.base_url = args.base_url.strip()
+    if args.model is not None:
+        settings.model = args.model.strip()
+    if args.model_timeout is not None:
+        settings.model_timeout = args.model_timeout
+    options = project_options(args)
+    if args.repo or any(value is not None for value in options.values()):
+        repo = repository_root(args.repo or Path.cwd(), discover=args.repo is None)
+        if home().resolve().is_relative_to(repo):
+            raise ValueError("Keep AutoDev's data directory outside the working tree.")
+        project = settings.project(repo, **options)
+        if project.cmake_dir:
+            verification(repo, project)
+        settings.projects[str(repo)] = project
+        print(terminal_text(f"Project: {repo}"))
+    settings.save()
+    print(terminal_text(f"Local settings: {home() / 'config.json'}"))
+    print("API keys are only read from LLM_API_KEY. Repository .env files are never loaded.")
     try:
-        result = subprocess.run(command, cwd=cwd, capture_output=True, text=True,
-                                encoding="utf-8", errors="replace", timeout=20)
-    except FileNotFoundError as exc:
-        raise ValueError(f"Install {command[0]} and ensure it is on PATH.") from exc
-    except subprocess.TimeoutExpired as exc:
-        raise ValueError(f"{command[0]} did not respond within 20 seconds.") from exc
-    if result.returncode:
-        raise ValueError(result.stderr.strip() or f"{command[0]} exited {result.returncode}")
-    return result.stdout
-
-
-def check_image(image: str) -> str:
-    if not image.strip() or image.startswith("-"):
-        raise ValueError("Provide a Docker image name.")
-    try:
-        return checked(["docker", "image", "inspect", "--format", "{{.Id}}", image]).strip()
+        settings.provider()
+        print("Check your project with autodev doctor --repo .")
     except ValueError as exc:
-        raise ValueError(f"Docker image {image}: {exc}. Check the engine and build the image.") from exc
+        print(terminal_text(str(exc)))
+    return 0
 
 
-def doctor(image: str) -> int:
-    print(f"Python {sys.version.split()[0]}")
-    failures = 0
-    for name, probe in [
-        ("Git", lambda: checked(["git", "--version"]).strip()),
-        ("Docker Engine", lambda: checked(["docker", "info", "--format", "{{.ServerVersion}}"]).strip()),
-        ("Sandbox image", lambda: check_image(image)),
-    ]:
-        try:
-            print(f"{name}: {probe()}")
-        except (OSError, ValueError) as exc:
-            print(f"{name}: {exc}")
-            failures += 1
-    missing = [key for key in MODEL_SETTINGS if not os.environ.get(key)]
-    print("Model configuration: " + ("missing " + ", ".join(missing) if missing else "present"))
-    return int(bool(failures))
+def verify_only(args: argparse.Namespace) -> int:
+    repo = repository_root(args.repo or Path.cwd(), discover=args.repo is None)
+    if "??" in changes(repo).values():
+        raise ValueError("Untracked files cannot be included in verification. Use a clean checkout.")
+    project = Settings.load().project(repo, **project_options(args))
+    command, compare = verification(repo, project)
+    image = project.image or DEFAULT_IMAGE
+    runner = DockerRunner(check_image(image))
+    print(terminal_text(f"Verification in {image}: {command}"), flush=True)
+    result = runner.run(["sh", "-lc", command], repository_root=repo, timeout=120)
+    print(terminal_text((result.stdout + "\n" + result.stderr).strip()))
+    if result.timed_out or result.exit_code != 0:
+        print("Verification timed out." if result.timed_out else f"Verification failed (exit {result.exit_code}).")
+        return 1
+    if compare and (problem := ctest_problem(result)):
+        raise ValueError(problem)
+    print("Verification passed (exit 0).")
+    return 0
 
 
 def report(record: RunRecord, agent: Agent, as_json: bool) -> int:
@@ -88,6 +99,7 @@ def report(record: RunRecord, agent: Agent, as_json: bool) -> int:
 
 
 def run(args: argparse.Namespace) -> int:
+    settings = Settings.load()
     parent = None
     if args.command == "resume":
         current = None if args.id else repository_root(Path.cwd(), discover=True)
@@ -98,14 +110,14 @@ def run(args: argparse.Namespace) -> int:
             raise ValueError("This task was already verified. Review it with 'autodev show'.")
         repo = repository_root(Path(parent.state.repository_path))
         task, verify, image = parent.state.task, parent.verify_command, parent.image
+        compare_ctest = parent.compare_ctest
         budget = parent.state.max_iterations if args.max_iterations is None else args.max_iterations
     else:
         repo = repository_root(args.repo or Path.cwd(), discover=args.repo is None)
         task = args.task if args.task is not None else args.request
-        verify = args.verify_command
-        if verify is None and (repo / "CMakeLists.txt").is_file():
-            verify = CMAKE_VERIFY
-        image, budget = args.image, args.max_iterations
+        project = settings.project(repo, **project_options(args))
+        verify, compare_ctest = verification(repo, project)
+        image, budget = project.image or DEFAULT_IMAGE, project.max_iterations
     if not task.strip() or budget < 1:
         raise ValueError("Provide a task and a positive --max-iterations.")
     if not verify or not verify.strip():
@@ -119,17 +131,13 @@ def run(args: argparse.Namespace) -> int:
     with workspace_lock(repo, run_id), httpx.Client() as client:
         if not parent:
             clean_repository(repo)
-        missing = [key for key in MODEL_SETTINGS if not os.environ.get(key, "").strip()]
-        if missing:
-            raise ValueError("Set model environment variables: " + ", ".join(missing))
-        provider = OpenAICompatibleProvider(os.environ["LLM_BASE_URL"], os.environ["LLM_API_KEY"],
-                                            os.environ["LLM_MODEL"], client, on_retry=progress)
+        provider = settings.provider(client, on_retry=progress)
         image_id = check_image(parent.image_id if parent else image)
         if parent and parent.image_id != image_id:
             raise ValueError("The recorded Docker image has changed. Restore it before resuming.")
         state = AgentState(task=task, repository_path=str(repo), max_iterations=budget, run_id=run_id)
         record = RunRecord(state=state, base_commit="", image=image, image_id=image_id,
-                           verify_command=verify, compare_ctest=parent.compare_ctest if parent else verify == CMAKE_VERIFY,
+                           verify_command=verify, compare_ctest=compare_ctest,
                            source_repository=parent.source_repository if parent else str(repo), model=provider.model,
                            usage=provider.usage, parent_id=parent.state.run_id if parent else None)
         agent = Agent(state, provider, default_tools(image=image_id), record.directory / "run.jsonl",
@@ -156,15 +164,26 @@ def app(argv: list[str] | None = None) -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("version", help="Show installed version")
     health = commands.add_parser("doctor", help="Check Git, Docker, image and model settings")
-    health.add_argument("--image", default=DEFAULT_IMAGE)
+    health.add_argument("--image", help="Check a specific local sandbox image")
+    health.add_argument("--repo", type=Path, help="Also check a Git project and its verification settings")
+    health.add_argument("--require-model", action="store_true", help="Fail if model settings are missing")
+    init = commands.add_parser("init", help="Save user-local model or per-project defaults")
+    init.add_argument("--base-url", help="Global OpenAI-compatible endpoint (no credentials)")
+    init.add_argument("--model", help="Global model ID")
+    init.add_argument("--model-timeout", type=int, help="Model read timeout in seconds (default 60)")
+    verify = commands.add_parser("verify", help="Run the project's checks in Docker without calling a model")
     task = commands.add_parser("run", help="Run one verified editing task")
     request = task.add_mutually_exclusive_group(required=True)
     request.add_argument("request", nargs="?", help="Natural-language development task")
     request.add_argument("--task", help="Alternative to the positional task")
-    task.add_argument("--repo", type=Path, help="Clean Git working tree root (default: current project)")
-    task.add_argument("--max-iterations", type=int, default=16, help="Maximum model calls (default 16)")
-    task.add_argument("--verify-command", help="Build/test shell command inside the container (CMake/CTest by default for CMake)")
-    task.add_argument("--image", default=DEFAULT_IMAGE, help="Local Docker image containing the project's toolchain")
+    for command in (init, task, verify):
+        command.add_argument("--repo", type=Path, help="Git working tree root (default: current project)")
+        command.add_argument("--image", help="Local Docker image with the project toolchain")
+        check = command.add_mutually_exclusive_group()
+        check.add_argument("--verify-command", help="Shell command inside the sandbox")
+        check.add_argument("--cmake-dir", help="CMake source directory relative to the Git root")
+    for command in (init, task):
+        command.add_argument("--max-iterations", type=int, help="Maximum model turns (default 16)")
     task.add_argument("--json", action="store_true", help="Print only the machine-readable result")
     recent = commands.add_parser("history", help="List recent runs across projects")
     recent.add_argument("--limit", type=int, default=10)
@@ -185,16 +204,20 @@ def app(argv: list[str] | None = None) -> int:
     if args.command == "version":
         print(__version__)
         return 0
-    if args.command == "doctor":
-        return doctor(args.image)
     try:
+        if args.command == "doctor":
+            return doctor(args.image, args.repo, args.require_model)
+        if args.command == "init":
+            return initialize(args)
+        if args.command == "verify":
+            return verify_only(args)
         if args.command == "history":
             return history(args.limit, args.repo, args.json)
         if args.command == "show":
             return show(args.id, diff=args.diff, verification=args.verification, patch=args.patch, as_json=args.json)
         return run(args)
     except (ValueError, OSError) as exc:
-        if args.json:
+        if getattr(args, "json", False):
             print(json.dumps({"error": terminal_text(str(exc))}, ensure_ascii=False))
         else:
             print(terminal_text(f"AutoDev: {exc}"), file=sys.stderr)
