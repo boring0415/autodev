@@ -161,6 +161,22 @@ def test_failed_run_without_edits_can_continue_after_provider_recovery(project, 
     assert (repo / "source.txt").read_text() == "candidate\n"
 
 
+def test_history_from_subdirectories_and_missing_projects(project, monkeypatch):
+    repo, cli, actions, *_ = project
+    actions.append(ProviderError("unavailable"))
+    failed = json.loads(cli("run", "fix", "--verify-command", "check", "--json", code=1))
+    nested = repo / "源码 core"
+    nested.mkdir()
+    monkeypatch.chdir(nested)
+    row, = json.loads(cli("history", "--repo", ".", "--json"))
+    assert row["id"] == failed["id"] and row["status"] == "failed"
+    assert row["repository"] == str(repo) and row["scripted"] is False
+    assert "diagnostic" not in row and "usage" not in row
+    monkeypatch.chdir(repo.parent)
+    repo.rename(repo.with_name("moved"))
+    assert json.loads(cli("history", "--repo", str(repo), "--json")) == [row]
+
+
 def test_read_only_commands_tolerate_old_or_corrupt_runs(project, tmp_path):
     _, cli, *_ = project
     assert "No runs" in cli("history")

@@ -70,7 +70,7 @@ def doctor(image: str | None = None, repo: Path | None = None, require_model: bo
         except (ValueError, OSError):
             pass  # Outside a project, only check the environment.
     elif git_available and repo is not None:
-        root = probe("Git project", lambda: repository_root(repo))
+        root = probe("Git project", lambda: repository_root(repo, discover=True))
     if root:
         strict = repo is not None or str(root) in settings.projects
         if repo is None:

@@ -135,18 +135,25 @@ class RunRecord(BaseModel):
             record.state.summary = "Run stopped before its final report. Review the saved edits before resuming."
         return record
 
+    def overview(self) -> dict:
+        """The history list needs no compiler diagnostics or test log parsing."""
+        state = self.state
+        return {
+            "id": state.run_id, "status": self.status, "started_at": state.started_at,
+            "repository": state.repository_path, "source_repository": self.source_repository,
+            "task": redact(state.task), "modified_files": state.modified_files,
+            "model_turns": state.llm_calls, "duration_seconds": self.elapsed, "scripted": self.scripted,
+        }
+
     def details(self) -> dict:
         state = self.state
         baseline, current = state.baseline_result, state.test_result
         return {
-            "id": state.run_id, "parent_id": self.parent_id, "status": self.status,
+            **self.overview(), "parent_id": self.parent_id,
             "phase": (state.failure_phase or state.current_phase).value,
-            "task": redact(state.task), "repository": state.repository_path,
-            "source_repository": self.source_repository, "base_commit": self.base_commit,
-            "model": self.model, "model_turns": state.llm_calls, "max_iterations": state.max_iterations,
-            "usage": vars(self.usage), "started_at": state.started_at, "duration_seconds": self.elapsed,
+            "base_commit": self.base_commit, "model": self.model, "max_iterations": state.max_iterations,
+            "usage": vars(self.usage), "plan": state.plan,
             "tool_calls": state.tool_calls, "activity": state.activity if self.status == "running" else "",
-            "plan": state.plan, "modified_files": state.modified_files,
             "verification_runs": state.verification_runs, "verified": self.verified, "suite": self.suite,
             "baseline_exit_code": baseline.exit_code if baseline else None,
             "baseline_summary": suite_summary(self.suite, baseline.stdout) if baseline else "",

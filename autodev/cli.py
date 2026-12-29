@@ -329,7 +329,7 @@ def _parse(argv: list[str]) -> argparse.Namespace | None:
     task.add_argument("--worktree", action="store_true", help="Edit a detached copy of HEAD, leaving local changes out")
     recent = commands.add_parser("history", help="List recent runs across projects")
     recent.add_argument("--limit", type=int, default=10, help="Number of recent runs (default 10)")
-    recent.add_argument("--repo", type=Path, help="Filter by project root")
+    recent.add_argument("--repo", type=Path, help="Filter by project (use . from any subdirectory)")
     recent.add_argument("--json", action="store_true", help="Print a JSON array of runs")
     inspect = commands.add_parser("show", help="Review the latest run or a unique ID prefix")
     inspect.add_argument("id", nargs="?", help="Unique ID prefix, 4 or more characters (default: latest overall)")

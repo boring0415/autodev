@@ -68,7 +68,7 @@ autodev run "修复空输入时的计算错误，增加回归测试"
 
 **默认直接修改干净的工作树。** 有暂存、未暂存或未跟踪的改动时，使用 `autodev run --worktree "修复计算错误"`。它从当前 `HEAD` 建立独立副本，不带入你的本地改动。原工作树和索引保持原样。两种模式都不会自动暂存、提交、推送或回滚任务修改。
 
-在项目子目录里运行 `run` 也能定位 Git 根目录。原有的 `autodev run --repo ../my-project --task "修复计算错误"` 仍可用。默认最多 16 个模型回合，用 `--max-iterations 24` 可调整本次上限。
+从子目录运行 `run`、`verify`、`init`、`doctor --repo .` 和 `history --repo .` 也能找到当前 Git 项目。给 `run`、`verify` 或 `init` 显式传递 `--repo` 时，请指定仓库根目录。原有的 `autodev run --repo ../my-project --task "修复计算错误"` 仍可用。默认最多 16 个模型回合，用 `--max-iterations 24` 可调整本次上限。
 
 ### 3. 按需配置验证
 

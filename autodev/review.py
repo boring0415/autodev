@@ -2,11 +2,13 @@
 
 import hashlib
 import os
+from contextlib import suppress
 from datetime import datetime
 from pathlib import Path
 
 from .logging import display_text, print_json, terminal_text
 from .records import RunRecord, run_directories, select_run
+from .repository import repository_root
 from .storage import read_data
 
 
@@ -23,16 +25,18 @@ def _evidence(directory: Path, name: str) -> bytes:
 def history(limit: int, repo: Path | None, as_json: bool) -> int:
     if limit < 1:
         raise ValueError("Use --limit with a positive number of runs.")
+    if repo is not None:
+        repo = repo.expanduser().resolve()
+        # Archived runs remain readable by their exact path after a project is removed.
+        with suppress(OSError, ValueError):
+            repo = repository_root(repo, discover=True)
     rows = []
     for directory in run_directories():
         try:
             record = RunRecord.read(directory)
-            if repo and str(repo.resolve()) not in (record.state.repository_path, record.source_repository):
+            if repo and str(repo) not in (record.state.repository_path, record.source_repository):
                 continue
-            details = record.details()
-            row = {key: details[key] for key in ("id", "status", "started_at", "repository", "source_repository", "task",
-                                                 "modified_files", "model_turns", "duration_seconds")}
-            row["scripted"] = record.scripted
+            row = record.overview()
         except (OSError, ValueError):
             if repo:
                 continue

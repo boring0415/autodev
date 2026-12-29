@@ -46,6 +46,8 @@ def test_doctor_finds_implicit_projects_and_reserves_strict_checks_for_explicit_
     output = capsys.readouterr().out
     assert str(repo) in output and "cmake -S '计算 core'" in output
     assert "Model turn limit: 16" in output
+    assert app(["doctor", "--repo", "."]) == 0
+    assert "cmake -S '计算 core'" in capsys.readouterr().out
     (repo / "draft.cpp").write_text("local changes")
     assert app(["doctor"]) == 0
     optional = capsys.readouterr().out
@@ -53,6 +55,8 @@ def test_doctor_finds_implicit_projects_and_reserves_strict_checks_for_explicit_
     assert app(["doctor", "--repo", str(repo)]) == 1
     strict = capsys.readouterr().out
     assert "--worktree" in strict and "draft.cpp" in strict
+    assert app(["doctor", "--repo", "."]) == 1
+    assert "draft.cpp" in capsys.readouterr().out
 
 
 def test_partial_flag_cannot_silently_override_the_verification_command(cli_home, capsys):
