@@ -1,4 +1,4 @@
-include ARCHITECTURE.md .dockerignore .env.example
+include ARCHITECTURE.md .dockerignore .env.example .github/workflows/ci.yml
 include scripts/demo_cpp_bug.py tests/conftest.py
 include benchmarks/README.md benchmarks/cpp_duration_002/CMakeLists.txt
 include benchmarks/cpp_duration_002/include/*.hpp benchmarks/cpp_duration_002/src/*.hpp

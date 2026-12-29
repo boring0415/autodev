@@ -15,6 +15,18 @@ autodev show --diff
 
 准备 Python 3.12+、Git 和能运行 Linux 容器的**本地** Docker。先用 `docker info` 确认引擎已启动。编译器、CMake 和 CTest 都在镜像里。
 
+已有 [uv](https://docs.astral.sh/uv/) 时，在任意目录运行两条命令即可从默认分支安装并体验。
+
+```bash
+uv tool install "git+https://github.com/boring0415/autodev.git" --python 3.12
+autodev demo --build
+```
+
+如果 uv 提示工具目录不在 `PATH`，按它打印的命令更新当前终端。试用未合并的分支时，在上面引号内的 `.git` 后加 `@分支名`。
+
+<details>
+<summary>用 Python 自带的 venv 和 pip 安装</summary>
+
 ```bash
 git clone https://github.com/boring0415/autodev.git
 cd autodev
@@ -24,7 +36,7 @@ python -m pip install .
 autodev demo --build
 ```
 
-如果已安装 uv，也可以在源码根目录用 `uv tool install .` 代替创建、激活虚拟环境和 pip 安装。确保 uv 的工具目录在 `PATH` 中。
+</details>
 
 **演示不需要 API Key。** `--build` 使用安装包自带的 [Dockerfile](Dockerfile.sandbox.cpp) 构建 `autodev-cpp-sandbox:latest`，首次构建需要联网。以后直接运行 `autodev demo`。演示在独立 Git 仓库里使用 8 轮预设回复，实际执行文件修改、编译和测试。下面是一次运行的节选。
 
@@ -45,7 +57,7 @@ independent-verification: exit 0 · 100% tests passed, 0 tests failed out of 4
 用服务商给出的地址和模型 ID 替换示例值。下面的 Bash 命令将非敏感设置保存到 `~/.autodev/config.json`，并在当前终端安全提示输入密钥。
 
 ```bash
-autodev init --base-url https://model.example/v1 --model MODEL_ID
+autodev init --base-url https://model.example/v1 --model your-model
 read -rs -p "LLM_API_KEY " LLM_API_KEY
 printf '\n'
 export LLM_API_KEY
@@ -115,6 +127,8 @@ autodev verify
 | 继续失败或中断的任务 | `autodev resume ID --max-iterations 12` |
 
 隔离副本里的修改会保留。将补丁导出到原仓库外，在原仓库根目录用 `git apply --check ../result.patch` 检查。审阅通过、确认不会影响手头工作后，再自行执行 `git apply ../result.patch`。直接修改原工作树的任务无需再应用补丁。
+
+用 `git worktree list` 查看隔离副本，`autodev show ID` 中的 `Repository` 给出对应路径。如需继续在副本里开发，先在该目录用 `git switch -c 分支名` 创建分支。确认成果已保留、工作树干净且不再需要继续或复验后，才可从原仓库用 `git worktree remove "副本路径"` 清理。不要强制删除含有改动的副本。
 
 继续任务前会核对 Git 提交、索引、文件内容、权限和原镜像 ID。有冲突时会停止并保留现状。每次继续都生成关联的新记录和累计补丁。复验不会改写旧结论。脚本演示中断后直接重跑 `autodev demo`，不会切换到真实模型。
 
