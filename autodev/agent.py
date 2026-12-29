@@ -39,7 +39,8 @@ Return one JSON object per turn, using one of these formats:
 {"action":"finish","status":"failure","summary":"why you cannot complete the task"}
 Submit success when the whole change is ready. The system will run the configured verification in
 Docker. After failure, diagnose the error and make a new edit before resubmitting. Preserve tests.
-Avoid repeating identical actions. Budget one final turn to submit your changes."""
+Avoid repeating identical actions. turns_remaining counts turns after this reply. Reserve a final
+turn to submit the completed change or report what remains."""
 
 
 def _unique_keys(pairs: list[tuple[str, Any]]) -> dict:
@@ -77,6 +78,8 @@ class Agent:
         self.checkpoint = checkpoint
         self.feedback = ""
         self._actions: list[str] = []
+        self._failed_candidates: dict[tuple[tuple[str, str, int], ...], str] = {}
+        self._repeated_candidates = 0
         state.run_id = state.run_id or str(uuid.uuid4())
         self.logger = JsonlLogger(log_path, state.run_id) if log_path else None
 
@@ -148,13 +151,13 @@ class Agent:
             raw = provider.generate(self._messages())
             try:
                 action = _parse_action(raw)
-                if self._repeating(action):
+                if self._repeating(action) or self._already_visible(action):
                     stalled += 1
                     self.feedback = ("Repeated action without edits. Use the previous observation, "
                                      "inspect a different range or make a targeted edit.")
                     self._event("repeat_action", self.feedback)
                     if stalled >= 2:
-                        self._fail(self.feedback, Phase.VERIFY if state.test_result else None)
+                        self._fail(self.feedback, Phase.VERIFY if state.current_phase == Phase.REFLECT else None)
                 else:
                     self._apply(action)
                     stalled = 0
@@ -179,6 +182,24 @@ class Agent:
         return any(self._actions[-n:] == self._actions[-2 * n:-n]
                    for n in (1, 2, 3) if len(self._actions) >= 2 * n)
 
+    def _already_visible(self, action: dict) -> bool:
+        """Skip redundant observations, never an edit, a command or a read after a change."""
+        name = action.get("tool")
+        if action.get("action") != "tool" or name not in ("list_files", "search_code", "read_file", "git_diff"):
+            return False
+        args = action.get("arguments", {})
+        for call in reversed(self.state.tool_history[-6:]):
+            if call["result"].get("modified_files"):
+                break
+            if call["tool"] != name or not call["result"]["ok"]:
+                continue
+            if call["arguments"] == args:
+                return True
+            if name == "read_file":
+                # A different range may have replaced write permission or displaced a large read.
+                break
+        return False
+
     def _messages(self) -> list[dict[str, str]]:
         state = self.state
         specs = {name: TOOL_INPUTS.get(name, {}) for name in self.tools}
@@ -192,6 +213,9 @@ class Agent:
         }
         if state.baseline_result and not state.modified_files:
             view["baseline"] = command_view(state.baseline_result)
+        if view["turns_remaining"] == 0:
+            view["next_step"] = ("Last turn. Submit with finish/success only if the edits are ready for testing. "
+                                 "Otherwise report what remains with finish/failure.")
         return [{"role": "system", "content": INSTRUCTIONS + "\nAvailable tools: " + json.dumps(specs)},
                 {"role": "user", "content": json.dumps(view, ensure_ascii=False)}]
 
@@ -199,6 +223,8 @@ class Agent:
         state = self.state
         kind = action.get("action")
         if kind == "plan":
+            if state.current_phase == Phase.PLAN:
+                raise ValueError("A plan is already recorded. Inspect code, apply an edit or submit your result.")
             items = action.get("items")
             if (not isinstance(items, list) or not 1 <= len(items) <= 24 or
                     not all(isinstance(item, str) and item.strip() and len(item) <= 1000 for item in items)):
@@ -274,6 +300,16 @@ class Agent:
 
     def _verify(self, summary: str) -> None:
         state = self.state
+        key = tuple(sorted((name, change.after, change.mode) for name, change in self.context.checkpoint().items()))
+        if key in self._failed_candidates:
+            state.current_phase = Phase.REFLECT
+            self._repeated_candidates += 1
+            self.feedback = ("These exact edits already failed. Try a different fix. " + self._failed_candidates[key])
+            self._event("repeat_candidate", self.feedback)
+            if self._repeated_candidates >= 2:
+                self._fail("Cycling between failed edits. " + self.feedback, Phase.VERIFY)
+            return
+        self._repeated_candidates = 0
         state.current_phase = Phase.VERIFY
         state.verification_runs += 1
         result = self._call_tool("run_command", {"command": self.verify_command, "timeout": 120})
@@ -311,6 +347,8 @@ class Agent:
                 self.feedback = f"Verification exited {test.exit_code}. " + diagnosis(test)
             else:
                 self.feedback = result.error or "Verification did not return an exit code."
+            if test and not test.timed_out and test.exit_code not in (None, 125, 126, 127):
+                self._failed_candidates[key] = self.feedback[:800]
 
     def _fail(self, reason: str, phase: Phase | None = None) -> None:
         self.state.failure_phase = phase or self.state.failure_phase or self.state.current_phase

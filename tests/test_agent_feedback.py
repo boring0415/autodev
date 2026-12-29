@@ -122,3 +122,45 @@ def test_search_context_is_structured_and_retains_the_first_diagnostic(tmp_path)
     assert diagnostic in views[-1]["feedback"] and diagnostic in views[-1]["test_result"]["stderr"]
     assert "build failed" in views[-1]["test_result"]["stderr"]
     assert not state.verification_passed
+
+
+def test_reworded_plans_cannot_keep_an_identical_read_loop_alive(tmp_path):
+    (tmp_path / "source").write_text("original")
+    actions = []
+    for step in range(10):
+        actions.extend([tool("read_file", path="source"), {"action": "plan", "items": [f"try {step}"]}])
+    state, _ = play(tmp_path, actions)
+    assert state.iteration < 10 and not state.verification_passed
+    assert [row["tool"] for row in state.tool_history] == ["list_files", "read_file"]
+
+
+def test_rereading_a_range_restores_permission_for_a_local_edit(tmp_path):
+    (tmp_path / "source").write_text("first\nsecond\n")
+    first = tool("read_file", path="source", start_line=1, end_line=1)
+    state, views = play(tmp_path, [
+        first, tool("read_file", path="source", start_line=2),
+        {"action": "plan", "items": ["Only change the first line"]}, first,
+        tool("replace_text", path="source", old="first", new="changed"), SUBMIT,
+    ], ToolResult(True, {"exit_code": 0}))
+    assert state.verification_passed and (tmp_path / "source").read_text() == "changed\nsecond\n"
+    assert "Last turn" in views[-1]["next_step"]
+
+
+def test_alternating_known_failures_are_not_reexecuted(tmp_path):
+    actions = [act for content in "ABABABAB" for act in (tool("edit_file", path="f", content=content), SUBMIT)]
+    failed = ToolResult(False, {"exit_code": 8, "stderr": "expected C"})
+    state, views = play(tmp_path, actions, failed, failed)
+    assert not state.verification_passed and state.failure_phase == Phase.VERIFY
+    assert state.verification_runs == 2 and state.iteration < len(actions)
+    assert "already failed" in views[6]["feedback"] and "expected C" in views[6]["feedback"]
+
+
+@pytest.mark.parametrize("retry", [True, False])
+def test_new_strategy_can_succeed_and_timeouts_are_not_cached(tmp_path, retry):
+    actions = [act for content in "ABAC" for act in (tool("edit_file", path="f", content=content), SUBMIT)]
+    failure = ToolResult(False, {"exit_code": 8})
+    first = ToolResult(False, {"timed_out": True}) if retry else failure
+    checks = [first, failure] + ([failure] if retry else []) + [ToolResult(True, {"exit_code": 0})]
+    state, _ = play(tmp_path, actions, *checks)
+    assert state.verification_passed and state.verification_runs == len(checks)
+    assert (tmp_path / "f").read_text() == "C"
