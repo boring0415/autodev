@@ -27,6 +27,7 @@ else:
 
 MAX_TEXT = 128 * 1024
 MAX_VIEW = 12_000
+DEPENDENCY_DIRS = {"vendor", "third_party", "deps", "_deps"}
 _EXCLUDED = {
     ".git", ".autodev", ".ssh", ".aws", ".gnupg", ".netrc", ".npmrc", ".pypirc",
     ".git-credentials", ".docker", ".kube", ".envrc", ".curlrc", ".bash_history",
@@ -39,6 +40,14 @@ def _excluded(name: str) -> bool:
     name = name.casefold()
     return (name in _EXCLUDED or name == ".env" or name.startswith(".env.")
             or name.endswith((".pem", ".key", ".p12", ".pfx")))
+
+
+def _search_order(name: str) -> tuple[bool, bool, str]:
+    """Spend the bounded search on project code before dependencies and generated reference docs."""
+    lower = name.casefold()
+    dependency = not DEPENDENCY_DIRS.isdisjoint(lower.split("/")[:-1])
+    document = lower.endswith((".md", ".rst", ".html", ".csv", ".log"))
+    return dependency, document, name
 
 
 def _text(path: Path) -> str:
@@ -146,7 +155,8 @@ class ToolContext:
                        and not os.path.lexists(Path(directory) / d / ".git")]
             yield from ((Path(directory) / f).relative_to(root).as_posix() for f in files)
 
-    def visible_files(self, path: str | None = None, pattern: str | None = None) -> Iterator[tuple[str, Path]]:
+    def visible_files(self, path: str | None = None, pattern: str | None = None,
+                      *, search: bool = False) -> Iterator[tuple[str, Path]]:
         """Recheck each path immediately before use, stopping when a search has enough matches."""
         if pattern is not None and (not isinstance(pattern, str) or not 1 <= len(pattern) <= 256
                                     or any(c in pattern for c in ("/", "\\", "\0"))):
@@ -154,7 +164,7 @@ class ToolContext:
         if isinstance(path, str) and ("*" in path or "?" in path):
             raise ValueError("Use pattern for filename wildcards and path for a specific directory.")
         scope = Path(*self._parts(path)).as_posix() if path is not None and path not in (".", "./") else ""
-        for name in sorted(self._names()):
+        for name in sorted(self._names(), key=_search_order if search else None):
             if scope and name != scope and not name.startswith(scope + "/"):
                 continue
             if pattern and not fnmatchcase(name.rpartition("/")[2], pattern):
@@ -170,7 +180,7 @@ class ToolContext:
 
     def search_sources(self, path: str | None, pattern: str | None) -> Iterator[tuple[str, str]]:
         """Share the text and credential limits of read_file without granting write access."""
-        for name, source in self.visible_files(path, pattern):
+        for name, source in self.visible_files(path, pattern, search=True):
             try:
                 yield name, _text(source)
             except (OSError, ValueError):

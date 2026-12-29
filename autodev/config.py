@@ -19,7 +19,7 @@ from .verification import (
     cmake_verify,
     pytest_settings,
 )
-from .workspace import ToolContext
+from .workspace import DEPENDENCY_DIRS, ToolContext
 
 DEFAULT_IMAGE = "autodev-cpp-sandbox:latest"
 
@@ -129,7 +129,7 @@ def verification(repo: Path, project: Project) -> tuple[str, Suite | None]:
         return CMAKE_VERIFY, "CTest"
     files = set(context.files())
     # Do not mistake a dependency, sample project or nested subdirectory for the application.
-    ignored = {"vendor", "third_party", "deps", "_deps", "examples", "benchmarks", "tests"}
+    ignored = DEPENDENCY_DIRS | {"examples", "benchmarks", "tests"}
     candidates = {Path(name).parent for name in files if name.endswith("/CMakeLists.txt")
                   and not ignored.intersection(Path(name).parts)}
     roots = sorted(path for path in candidates if not candidates.intersection(path.parents))

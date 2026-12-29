@@ -2,6 +2,7 @@
 
 import json
 import re
+from itertools import zip_longest
 from pathlib import Path
 from typing import Any
 
@@ -125,6 +126,12 @@ def _preview_list(name: str, output: list, task: str, path: str | None) -> tuple
         metadata.update(truncated=True, total=len(output))
         if name == "list_files":
             rows, metadata["directories"] = _file_overview(output, task, path)
+        elif name == "search_code":
+            # Show each file's first hit before a dense header can fill the entire observation.
+            groups: dict[str, list] = {}
+            for hit in output:
+                groups.setdefault(hit["path"], []).append(hit)
+            rows = _preview([hit for group in zip_longest(*groups.values()) for hit in group if hit])
     if name == "search_code" and len(output) == 100:
         metadata["match_limit"] = 100
     return rows, metadata

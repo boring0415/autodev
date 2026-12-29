@@ -3,6 +3,7 @@
 import json
 
 from autodev.agent import Agent
+from autodev.feedback import recent_observations
 from autodev.state import AgentState
 from autodev.tools.registry import default_tools
 from autodev.workspace import ToolContext
@@ -59,6 +60,29 @@ def test_long_line_search_shows_the_match_and_its_column(tmp_path):
     row, = result.output
     assert row["column"] == 901 and row["truncated"]
     assert "needle" in row["text"] and len(row["text"]) == 512
+
+
+def test_dense_docs_and_headers_do_not_hide_the_implementation_and_tests(make_repo):
+    sources = {
+        "include/pricing.hpp": ("inline int price() { return total(); }\n" * 75),
+        "src/pricing.cpp": "int total() { return 0; }",
+        "tests/pricing.cpp": "assert(total() == 42);",
+    }
+    repo = make_repo({**sources, "README.md": "total\n" * 110, "deps/import.cpp": "total\n" * 110,
+                      ".env": "total=secret"})
+    ctx = ToolContext(repo)
+    search = default_tools()["search_code"]
+    result = search.run(ctx, query="total")
+    assert len(result.output) == 100
+    assert {row["path"] for row in result.output}.issuperset(sources)
+    view, = recent_observations([{"tool": "search_code", "arguments": {"query": "total"},
+                                  "result": result.model_dump()}])
+    preview = view["result"]
+    assert preview["truncated"] and preview["match_limit"] == 100
+    assert {row["path"] for row in preview["output"][:3]} == set(sources)
+    assert len(json.dumps(preview)) < 6000 and ".env" not in json.dumps(preview)
+    assert ctx.files() == sorted([*sources, "README.md", "deps/import.cpp"])
+    assert search.run(ctx, query="total", path="README.md").output[0]["path"] == "README.md"
 
 
 def test_search_stops_at_the_match_limit_without_traversing_unrelated_files(tmp_path, monkeypatch):
