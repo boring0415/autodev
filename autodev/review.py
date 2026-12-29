@@ -1,7 +1,6 @@
 """Read-only commands for browsing results and exporting a patch."""
 
 import hashlib
-import os
 from contextlib import suppress
 from datetime import datetime
 from pathlib import Path
@@ -9,7 +8,7 @@ from pathlib import Path
 from .logging import display_text, print_json, terminal_text
 from .records import RunRecord, run_directories, select_run
 from .repository import repository_root
-from .storage import read_data
+from .storage import atomic_write, read_data
 
 
 def _evidence(directory: Path, name: str) -> bytes:
@@ -73,11 +72,9 @@ def show(prefix: str | None, *, diff: bool, verification: bool, patch: Path | No
         if not data:
             raise ValueError("This run has no changes to export.")
         try:
-            fd = os.open(patch, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            atomic_write(patch, data, replace=False)
         except FileExistsError as exc:
             raise ValueError(f"Patch destination already exists: {patch}. Choose a new path.") from exc
-        with os.fdopen(fd, "wb") as stream:
-            stream.write(data)
         print(terminal_text(f"Patch saved to {patch}"))
     elif diff or verification:
         path = directory / ("final.diff" if diff else "verification.txt")

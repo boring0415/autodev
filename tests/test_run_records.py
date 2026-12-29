@@ -4,6 +4,7 @@ import json
 import os
 import stat
 import subprocess
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -412,6 +413,31 @@ def test_inconsistent_completed_records_are_unreadable_instead_of_claiming_succe
         assert "error" in json.loads(cli("resume", "--json", code=1))
     path.write_text(original)
     assert json.loads(cli("show", "--json")) == saved
+
+
+def test_patch_export_leaves_no_partial_file_after_disk_failure(project, tmp_path, monkeypatch):
+    _, cli, actions, _, checks = project
+    actions.extend([READ, EDIT, FINISH])
+    checks.append(CommandResult(exit_code=0))
+    cli("run", "fix", "--verify-command", "check")
+    output = tmp_path / "change.patch"
+    before = set(tmp_path.iterdir())
+    fdopen = os.fdopen
+
+    @contextmanager
+    def short_write(fd, mode):
+        with fdopen(fd, mode) as stream:
+            if mode == "wb":
+                stream.write(b"diff")
+                raise OSError("out of space")
+            yield stream
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "fdopen", short_write)
+        assert "out of space" in cli("show", "--patch", str(output), code=1)
+    assert set(tmp_path.iterdir()) == before
+    cli("show", "--patch", str(output))
+    assert output.read_bytes() == (run_directories()[0] / "final.diff").read_bytes()
 
 
 def test_changed_evidence_cannot_be_displayed_or_exported_as_the_original(project, tmp_path):

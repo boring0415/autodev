@@ -32,13 +32,16 @@ def private_directory(path: Path) -> Path:
     return current
 
 
-def atomic_write(path: Path, text: str) -> None:
-    """Replace a complete record on the same filesystem, even under a permissive umask."""
+def atomic_write(path: Path, data: str | bytes, *, replace: bool = True) -> None:
+    """Publish complete private files. Exported patches must never clobber another writer."""
     descriptor, temporary = tempfile.mkstemp(dir=path.parent)
     try:
         with os.fdopen(descriptor, "wb") as stream:
-            stream.write(text.encode("utf-8"))
-        os.replace(temporary, path)
+            stream.write(data.encode("utf-8") if isinstance(data, str) else data)
+        if replace:
+            os.replace(temporary, path)
+        else:
+            os.link(temporary, path)
     finally:
         Path(temporary).unlink(missing_ok=True)
 
