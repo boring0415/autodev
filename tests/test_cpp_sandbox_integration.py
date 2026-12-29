@@ -8,10 +8,11 @@ from pathlib import Path
 
 import pytest
 
+from autodev.cli import app
+from autodev.providers.openai_compatible import OpenAICompatibleProvider
 from autodev.sandbox.docker_runner import DockerRunner
 from autodev.tools.base import ToolContext
 from autodev.tools.registry import default_tools
-
 
 pytestmark = pytest.mark.integration
 ROOT = Path(__file__).resolve().parents[1]
@@ -106,3 +107,58 @@ def test_cpp_agent_repairs_after_observed_failure(tmp_path):
     assert final["exit_code"] == 0 and "0 tests failed out of 4" in final["stdout"]
     assert "std::accumulate" in (directory / "final.diff").read_text(encoding="utf-8")
     assert (directory / "run.jsonl").stat().st_size > 0
+
+
+def test_nested_duration_project_compiler_then_ctest_repair(make_repo, cli_home, monkeypatch, capsys, tmp_path):
+    """Only model replies are scripted. Both builds, the baseline and the checkout are real."""
+    fixture = ROOT / "benchmarks/cpp_duration_002"
+    source = "计时 core"
+    files = {f"{source}/{path.relative_to(fixture).as_posix()}": path.read_bytes()
+             for pattern in ("CMakeLists.txt", "src/*", "include/*", "tests/*")
+             for path in fixture.glob(pattern) if path.is_file()}
+    repo = make_repo(files, name="用户 project")
+    (repo / "notes.txt").write_text("untracked")
+    monkeypatch.chdir(repo)
+    monkeypatch.setenv("LLM_API_KEY", "local-dummy-key")
+    monkeypatch.setenv("LLM_BASE_URL", "http://127.0.0.1:1/v1")
+    monkeypatch.setenv("LLM_MODEL", "scripted")
+    header = source + "/include/duration.hpp"
+    units = source + "/src/units.cpp"
+
+    def tool(name, path, **args):
+        return {"action": "tool", "tool": name, "arguments": {"path": path, **args}}
+
+    submit = {"action": "finish", "status": "success"}
+    actions = iter([
+        tool("read_file", source + "/src/duration.cpp"), tool("read_file", header),
+        {"action": "plan", "items": ["Align the header with the millisecond implementation"]},
+        tool("replace_text", header, old="chrono::seconds", new="chrono::milliseconds"), submit,
+        tool("search_code", source + "/src", query="milliseconds_per_unit"),
+        tool("read_file", units),
+        tool("replace_text", units, old="ms_per_second = 100;", new="ms_per_second = 1000;"), submit,
+    ])
+    views = []
+
+    def generate(self, messages):
+        views.append(json.loads(messages[-1]["content"]))
+        return json.dumps(next(actions))
+
+    monkeypatch.setattr(OpenAICompatibleProvider, "generate", generate)
+    rc = app(["run", "修复编译错误和时长换算", "--worktree", "--max-iterations", "9", "--json"])
+    output = capsys.readouterr()
+    assert rc == 0, output
+    run = json.loads(output.out)
+    assert run["verified"] and run["verification_runs"] == 2
+    assert run["modified_files"] == [header, units]
+    assert views[0]["baseline"]["exit_code"] != 0 and "error:" in views[0]["feedback"]
+    assert "parse_duration" in views[0]["feedback"]
+    assert views[5]["current_phase"] == "REFLECT" and views[5]["test_result"]["exit_code"] == 8
+    assert "15s: expected 15000, got 1500" in views[5]["test_result"]["stdout"]
+    assert views[6]["tool_history"][-1]["result"]["output"]
+    assert "0 tests failed out of 8" in (Path(run["directory"]) / "verification.txt").read_text()
+    assert all((repo / name).read_bytes() == data for name, data in files.items())
+    assert (repo / "notes.txt").read_text() == "untracked"
+    assert not (Path(run["repository"]) / "notes.txt").exists()
+    patch = tmp_path / "duration.patch"
+    assert app(["show", "--patch", str(patch)]) == 0
+    subprocess.run(["git", "apply", "--check", str(patch)], cwd=repo, check=True)

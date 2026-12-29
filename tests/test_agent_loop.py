@@ -46,8 +46,33 @@ def test_provider_failure_is_reported_including_run_end(tmp_path):
     result = Agent(state, Offline(), default_tools(), path, ["verify"]).run()
     assert result.current_phase == Phase.FAILED
     assert result.failure_phase == Phase.ANALYZE
+    assert result.llm_calls == 1
     assert "HTTP 503" in result.summary
     assert json.loads(path.read_text().splitlines()[-1])["event"] == "run_end"
+
+
+@pytest.mark.parametrize(("blocked", "turns"), [
+    ("Requesting next action", 0), ("Checking candidate 1 in Docker", 2),
+])
+def test_pre_call_checkpoint_failure_does_not_count_an_attempt(tmp_path, blocked, turns):
+    replies = iter([{"action": "tool", "tool": "edit_file", "arguments": {"path": "f", "content": "new"}},
+                    {"action": "finish", "status": "success"}])
+    requests = []
+
+    class Provider:
+        def generate(self, messages):
+            requests.append(messages)
+            return json.dumps(next(replies))
+
+    def checkpoint(agent):
+        if agent.state.activity == blocked:
+            raise OSError("out of space")
+
+    state = AgentState(task="add file", repository_path=str(tmp_path))
+    Agent(state, Provider(), default_tools(), verify_command=["check"], checkpoint=checkpoint).run()
+    assert state.final_status == "failed" and "out of space" in state.summary
+    assert state.llm_calls == len(requests) == turns
+    assert state.verification_runs == 0 and not state.test_result
 
 
 def test_interrupted_run_records_partial_edit(tmp_path):

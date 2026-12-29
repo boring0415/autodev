@@ -1,14 +1,18 @@
 import json
-import os
 import time
 from pathlib import Path
 from typing import Any
 
+from .privacy import redact
+
+
+def terminal_text(value: str) -> str:
+    """Source files and compiler output can contain terminal control sequences."""
+    return "".join(c for c in redact(value) if c.isprintable() or c in "\n\t")
+
 
 def display_text(message: str, limit: int = 500) -> str:
-    secret = os.environ.get("LLM_API_KEY")
-    if secret:
-        message = message.replace(secret, "[redacted]")
+    message = redact(message)
     return " ".join("".join(c if c.isprintable() else " " for c in message).split())[:limit]
 
 

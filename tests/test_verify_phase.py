@@ -7,7 +7,6 @@ from autodev.state import AgentState, Phase
 from autodev.tools.base import ToolResult
 from autodev.tools.registry import default_tools
 
-
 VERIFY = ["ctest", "--output-on-failure"]
 FINISH = {"action": "finish", "status": "success", "summary": "Fixed both files"}
 
@@ -56,6 +55,13 @@ def test_untrustworthy_command_result_cannot_pass(tmp_path, response):
     assert not state.verification_passed and state.failure_phase == Phase.VERIFY
     assert state.modified_files == ["a"]
     assert "Iteration limit" in state.summary
+
+
+def test_zero_exit_cannot_overrule_a_runner_rejection(tmp_path):
+    state, _ = run(tmp_path, [tool("edit_file", path="a", content="fix"), FINISH],
+                   ToolResult(False, {"exit_code": 0}, "snapshot changed"))
+    assert not state.verification_passed and state.verification_issue == "snapshot changed"
+    assert "snapshot changed" in state.summary and "exited 0" not in state.summary
 
 
 @pytest.mark.parametrize("attempt", [
