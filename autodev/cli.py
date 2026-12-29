@@ -8,8 +8,6 @@ from io import TextIOWrapper
 from pathlib import Path
 from uuid import uuid4
 
-import httpx
-
 from . import __version__
 from .agent import Agent
 from .config import DEFAULT_IMAGE, Project, Settings, verification
@@ -18,6 +16,7 @@ from .diagnostics import check_image, doctor
 from .feedback import diagnosis
 from .logging import display_text, print_json, terminal_text
 from .privacy import check_public
+from .providers.openai_compatible import model_client
 from .records import RunRecord, select_run
 from .repository import (
     add_worktree,
@@ -190,7 +189,7 @@ def run(args: argparse.Namespace) -> int:
         if not args.json:
             print(terminal_text(message), flush=True)
 
-    with workspace_lock(repo, run_id), httpx.Client() as client:
+    with workspace_lock(repo, run_id), model_client() as client:
         check = (parent.verify_command, parent.suite) if parent else None
         if not parent and not isolated:
             clean_repository(repo)

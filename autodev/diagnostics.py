@@ -9,6 +9,7 @@ from urllib.parse import urlsplit
 from .config import DEFAULT_IMAGE, MissingModelSettings, Settings, verification
 from .logging import terminal_text
 from .privacy import check_public, child_env
+from .providers.openai_compatible import model_client
 from .repository import clean_repository, repository_root
 
 
@@ -88,6 +89,7 @@ def doctor(image: str | None = None, repo: Path | None = None, require_model: bo
         print("Start Docker Desktop or Docker Engine and run docker info before checking the image.")
     try:
         provider = settings.provider()
+        model_client().close()
         server = urlsplit(provider.endpoint).netloc
         print(terminal_text(f"Model configuration: {provider.model} at {server} · "
                             f"{settings.model_timeout}s timeout (no request sent)"))

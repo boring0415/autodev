@@ -147,6 +147,43 @@ def test_truncated_completion_does_not_turn_into_an_edit():
         assert "private" not in str(error.value)
 
 
+@pytest.mark.parametrize(("reason", "extra", "hint"), [
+    ("content_filter", {}, "declined"),
+    ("stop", {"refusal": "private reason"}, "declined"),
+    ("tool_calls", {}, "JSON as text"),
+    ("stop", {"tool_calls": [{"name": "private"}]}, "JSON as text"),
+    ("function_call", {}, "JSON as text"),
+])
+def test_do_not_apply_ambiguous_or_declined_model_content(reason, extra, hint):
+    def handle(request):
+        message = {"content": '{"action":"tool","tool":"edit_file"}', **extra}
+        return httpx.Response(200, json={"choices": [{"message": message, "finish_reason": reason}],
+                                         "usage": {"total_tokens": 41}})
+
+    with httpx.Client(transport=httpx.MockTransport(handle)) as client:
+        provider = OpenAICompatibleProvider("https://api.example", "private", "model", client)
+        with pytest.raises(ProviderError, match=hint) as error:
+            provider.generate([])
+        assert "private" not in str(error.value) and "edit_file" not in str(error.value)
+        assert provider.usage.requests == 1 and provider.usage.total_tokens == 41
+
+
+@pytest.mark.parametrize(("failure", "hint"), [
+    (ImportError("private socks settings"), "SOCKS"), (httpx.InvalidURL("private proxy"), "HTTPS_PROXY"),
+    (OSError("private cert"), "SSL_CERT_FILE"),
+])
+def test_invalid_transport_environment_is_private_and_actionable(monkeypatch, failure, hint):
+    def fail():
+        raise failure
+
+    monkeypatch.setattr(httpx, "Client", fail)
+    provider = OpenAICompatibleProvider("https://api.example", "private", "model")
+    with pytest.raises(ProviderError, match=hint) as error:
+        provider.generate([])
+    assert "private" not in str(error.value)
+    assert provider.usage.requests == 0
+
+
 def test_read_timeout_does_not_replay_a_potentially_billed_request():
     def handle(request):
         raise httpx.ReadTimeout("private")

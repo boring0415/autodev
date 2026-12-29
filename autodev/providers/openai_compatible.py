@@ -1,6 +1,7 @@
 """OpenAI-compatible chat completions with bounded, observable transport retries."""
 
 import json
+import os
 import time
 from collections.abc import Callable
 from contextlib import nullcontext
@@ -24,6 +25,23 @@ _ADVICE = {
     413: "Reduce the task or use a model with more context.",
     429: "Check the rate limit and quota before resuming.",
 }
+
+
+def model_client() -> httpx.Client:
+    """Validate local transport settings without exposing proxy credentials or certificate paths."""
+    if (cert := os.getenv("SSL_CERT_FILE")) and not os.path.isfile(cert):
+        # Older httpx versions silently ignore a missing trust bundle.
+        raise ProviderError("SSL_CERT_FILE must point to a readable CA certificate bundle.")
+    try:
+        return httpx.Client()
+    except ImportError:
+        raise ProviderError("Check proxy settings. For SOCKS support install with "
+                            "python -m pip install 'httpx[socks]'.") from None
+    except OSError:
+        raise ProviderError("Cannot load TLS certificates. Check SSL_CERT_FILE and SSL_CERT_DIR.") from None
+    except (ValueError, httpx.InvalidURL, httpx.HTTPError):
+        raise ProviderError("Cannot initialize the model HTTP client. Check proxy URLs and ports "
+                            "(HTTP_PROXY, HTTPS_PROXY, ALL_PROXY).") from None
 
 
 def chat_endpoint(base_url: str) -> str:
@@ -82,12 +100,20 @@ def _completion(response: httpx.Response, usage: Usage) -> str:
     try:
         body = json.loads(data)
         choice = body["choices"][0]
-        content = choice["message"]["content"]
+        message = choice["message"]
+        if not isinstance(message, dict):
+            raise TypeError
     except (ValueError, KeyError, IndexError, TypeError, RecursionError):
         raise ProviderError("Invalid chat completion. Check the service's /chat/completions support.") from None
     usage.record(body.get("usage"))
-    if choice.get("finish_reason") == "length":
+    reason = choice.get("finish_reason")
+    if reason == "length":
         raise ProviderError("Model response was truncated. Use a larger output limit or a smaller task.")
+    if reason == "content_filter" or message.get("refusal"):
+        raise ProviderError("The model declined the request. Review the task and service policy.")
+    if reason in ("tool_calls", "function_call") or message.get("tool_calls") or message.get("function_call"):
+        raise ProviderError("Model returned native tool calls. Use a chat model that returns JSON as text.")
+    content = message.get("content")
     if isinstance(content, list) and all(
         isinstance(part, dict) and part.get("type") == "text" and isinstance(part.get("text"), str)
         for part in content
@@ -116,7 +142,7 @@ class OpenAICompatibleProvider:
         self.on_retry = on_retry
 
     def generate(self, messages: list[dict[str, str]]) -> str:
-        session = nullcontext(self.client) if self.client is not None else httpx.Client()
+        session = nullcontext(self.client) if self.client is not None else model_client()
         with session as client:
             attempt = 0
             while True:

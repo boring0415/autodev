@@ -177,6 +177,10 @@ def test_doctor_distinguishes_optional_model_and_cgroup_limits(cli_home, monkeyp
     monkeypatch.setenv("LLM_API_KEY", SECRET)
     monkeypatch.setenv("LLM_MODEL", "hello")
     assert app(["doctor", "--require-model"]) == 0
+    with monkeypatch.context() as bad_transport:
+        bad_transport.setenv("SSL_CERT_FILE", "/missing/dummy-cert.pem")
+        assert app(["doctor", "--require-model"]) == 1
+        assert "SSL_CERT_FILE" in capsys.readouterr().out
     monkeypatch.setenv("LLM_BASE_URL", f"https://service/v1?token={SECRET}")
     assert app(["doctor"]) == 1
     assert SECRET not in capsys.readouterr().out
