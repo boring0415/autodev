@@ -90,7 +90,8 @@ def _checkout(directory: Path) -> None:
     repo.mkdir()
     for filename in SOURCE_FILES:
         shutil.copyfile(fixture / filename, repo / filename)
-    for args in (["init", "-q"], ["add", "--", *SOURCE_FILES],
+    # A user's global *.txt ignore may otherwise hide the bundled CMakeLists.txt.
+    for args in (["init", "-q"], ["add", "--force", "--", *SOURCE_FILES],
                  ["-c", "user.name=AutoDev Demo", "-c", "user.email=demo@localhost",
                   "-c", "commit.gpgsign=false", "commit", "-qm", "Unmodified benchmark"]):
         output(git(repo, "-c", f"core.hooksPath={os.devnull}", *args))

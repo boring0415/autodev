@@ -13,6 +13,20 @@ from autodev.sandbox.docker_runner import DockerRunner
 from autodev.state import CommandResult
 
 
+def test_demo_tracks_its_own_build_file_despite_global_git_ignores(tmp_path, monkeypatch):
+    ignore = tmp_path / "ignored files"
+    ignore.write_text("*.txt\n")
+    config = tmp_path / "gitconfig"
+    config.write_text(f'[core]\n  excludesfile = "{ignore.as_posix()}"\n[commit]\n  gpgsign = true\n')
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(config))
+    folder = tmp_path / "demo"
+    demo._checkout(folder)
+    repo = folder / "repo"
+    tracked = subprocess.check_output(["git", "ls-files"], cwd=repo, text=True)
+    assert set(tracked.splitlines()) == set(demo.SOURCE_FILES)
+    assert not subprocess.check_output(["git", "status", "--porcelain"], cwd=repo)
+
+
 def test_demo_uses_only_packaged_assets_and_offline_replies(tmp_path, cli_home, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
     (tmp_path / "Dockerfile.sandbox.cpp").write_text("UNTRUSTED")
