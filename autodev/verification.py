@@ -212,6 +212,25 @@ def suite_summary(suite: Suite | None, output: str) -> str:
     return ""
 
 
+def toolchain_issue(suite: Suite | None, result: CommandResult) -> str:
+    missing_pytest = result.exit_code == 1 and "No module named pytest" in result.stderr
+    if suite == "pytest" and (result.exit_code == 127 or missing_pytest):
+        return "Install pytest in the sandbox image or select an image with Python and pytest using --image."
+    if suite == "CTest" and result.exit_code == 127:
+        return "Use --image with a C++ toolchain, CMake and CTest, or build the default with autodev demo --build."
+    return ""
+
+
+def failure_hint(suite: Suite | None, result: CommandResult) -> str:
+    if problem := toolchain_issue(suite, result):
+        return problem
+    if suite == "CTest" and "No tests were found" in result.stderr + result.stdout:
+        return "CTest found no tests. Register a regression test with enable_testing() and add_test()."
+    if suite == "pytest" and result.exit_code == 5:
+        return "pytest collected no tests. Check test discovery and add a test in tests/test_*.py."
+    return ""
+
+
 def redact_test_output(suite: Suite | None, output: str) -> str:
     """A local key like '1' or 'tests' must not invalidate the saved test counts."""
     masked = redact(output)

@@ -100,9 +100,10 @@ flowchart TD
 python -m pip install -e ".[test]"
 python -m pytest -q -m "not integration"
 docker build -f Dockerfile.sandbox.cpp -t autodev-cpp-sandbox:latest .
+docker build -f Dockerfile.sandbox.pytest -t autodev-pytest-sandbox:latest .
 python -m pytest -q -m integration
 ```
 
-[CI](.github/workflows/ci.yml) 在仓库外测试安装包，在 Linux 运行 Docker 隔离、回环 HTTP、C++ 修复及中断恢复。缺少 Docker 时本地集成测试可以跳过，CI 要求引擎可用。无 cgroup 支持的引擎可能无法通过资源限制断言。
+[CI](.github/workflows/ci.yml) 在仓库外测试安装包，在 Linux 运行 Docker 隔离、回环 HTTP、C++ 和 Python 修复及中断恢复。缺少 Docker 时本地集成测试可以跳过，CI 要求引擎和两个镜像可用。无 cgroup 支持的引擎可能无法通过资源限制断言。
 
 [预设回复演示](autodev/demo.py) 与 [多文件基准](benchmarks/README.md) 使用生产工具和真实容器。旧入口 `python scripts/demo_cpp_bug.py` 保留 `--directory`、`--prepare-only` 和 `--resume`。要测试实际模型，可运行 `autodev demo --prepare ../average-demo` 后按提示调用 `run`。该步骤会使用已配置的服务并可能产生费用。

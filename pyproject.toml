@@ -25,7 +25,7 @@ Repository = "https://github.com/boring0415/autodev"
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 markers = [
-  "integration: executes the real Docker C++ sandbox",
+  "integration: runs a real Docker sandbox",
 ]
 
 [tool.setuptools.packages.find]
@@ -35,7 +35,7 @@ include = ["autodev*"]
 version = {attr = "autodev.__version__"}
 
 [tool.setuptools.data-files]
-"share/autodev" = ["Dockerfile.sandbox.cpp"]
+"share/autodev" = ["Dockerfile.sandbox.cpp", "Dockerfile.sandbox.pytest"]
 "share/autodev/benchmarks/cpp_bug_001" = [
   "benchmarks/cpp_bug_001/CMakeLists.txt",
   "benchmarks/cpp_bug_001/average.cpp",

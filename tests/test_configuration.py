@@ -136,6 +136,23 @@ def test_pytest_requires_an_explicit_image_and_real_marker(make_repo):
         verification(unknown, Project())
 
 
+@pytest.mark.parametrize("test_path", ["test_example.py", "tests/test_value.py", "test/unit/value_test.py"])
+def test_python_test_names_can_select_pytest_without_project_config(make_repo, test_path):
+    repo = make_repo({test_path: "def test_value(): assert True"})
+    with pytest.raises(ValueError, match="--image"):
+        verification(repo, Project())
+    assert verification(repo, Project(image="tests")) == (PYTEST_VERIFY, "pytest")
+
+
+def test_inferred_python_tests_do_not_override_cmake_or_use_unrelated_files(make_repo):
+    mixed = make_repo({"tests/test_tools.py": "", "native/CMakeLists.txt": ""})
+    assert verification(mixed, Project(image="tests"))[1] == "CTest"
+    other = make_repo({"examples/test_a.py": "", "vendor/lib/test_x.py": "", "lib/testing.py": ""}, "other")
+    (other / "test_local.py").touch()
+    with pytest.raises(ValueError, match="--verify-command"):
+        verification(other, Project(image="tests"))
+
+
 def test_pytest_image_missing_tool_stops_before_model_call(make_repo, cli_home, monkeypatch, capsys):
     repo = make_repo({"pytest.ini": "[pytest]\n"})
     monkeypatch.chdir(repo)
@@ -151,6 +168,22 @@ def test_pytest_image_missing_tool_stops_before_model_call(make_repo, cli_home, 
     record = json.loads(capsys.readouterr().out)
     assert record["model_turns"] == 0 and record["phase"] == "VERIFY"
     assert "Install pytest" in record["summary"]
+
+
+@pytest.mark.parametrize(("marker", "code", "error", "hint"), [
+    ("CMakeLists.txt", 8, "No tests were found!!!", "enable_testing()"),
+    ("CMakeLists.txt", 127, "cmake: not found", "demo --build"),
+    ("pytest.ini", 5, "", "tests/test_*.py"),
+    ("pytest.ini", 127, "python: not found", "Install pytest"),
+])
+def test_verify_explains_missing_tools_and_empty_suites(make_repo, cli_home, monkeypatch, capsys,
+                                                      marker, code, error, hint):
+    repo = make_repo({marker: ""})
+    monkeypatch.chdir(repo)
+    monkeypatch.setattr("autodev.cli.check_image", lambda _: "local")
+    monkeypatch.setattr(DockerRunner, "run", lambda *args, **kwargs: CommandResult(exit_code=code, stderr=error))
+    assert app(["verify", "--image", "local"]) == 1
+    assert hint in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("failure", ["daemon", "image", "missing-cli"])

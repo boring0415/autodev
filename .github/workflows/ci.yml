@@ -26,12 +26,13 @@ jobs:
           python -m pip check
           autodev --version
           python -m pytest -q "$GITHUB_WORKSPACE/tests" -m "not integration"
-      - name: Build C++ sandbox image
+      - name: Build C++ and pytest sandbox images
         if: matrix.python == '3.12'
         run: |
           docker info
           docker build -f Dockerfile.sandbox.cpp -t autodev-cpp-sandbox:latest .
-      - name: Docker isolation, C++ repairs and recovery
+          docker build -f Dockerfile.sandbox.pytest -t autodev-pytest-sandbox:latest .
+      - name: Docker isolation, C++ and Python repairs, and recovery
         if: matrix.python == '3.12'
         working-directory: ${{ runner.temp }}
         run: python -m pytest -q "$GITHUB_WORKSPACE/tests" -m integration

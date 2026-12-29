@@ -27,11 +27,11 @@ from .repository import (
 )
 from .review import history, show
 from .sandbox.docker_runner import DockerRunner
-from .state import AgentState
+from .state import AgentState, CommandResult
 from .storage import home, private_directory, workspace_lock
 from .tools.registry import default_tools
 from .verification import CMAKE_VERIFY as CMAKE_VERIFY
-from .verification import Suite, suite_problem
+from .verification import Suite, failure_hint, suite_problem
 from .workspace import ToolContext
 
 
@@ -138,9 +138,15 @@ def verify_only(args: argparse.Namespace) -> int:
             context.check_edits()
         elif result.succeeded and before != (head(repo), changes(repo)):
             raise ValueError("The Git working tree changed during verification. Review it and rerun the check.")
+    return _report_verification(suite, result, reference)
+
+
+def _report_verification(suite: Suite | None, result: CommandResult, reference: CommandResult | None) -> int:
     print(terminal_text((result.stdout + "\n" + result.stderr).strip()))
     if not result.succeeded:
         print("Verification timed out." if result.timed_out else f"Verification failed (exit {result.exit_code}).")
+        if hint := failure_hint(suite, result):
+            print(hint)
         return 1
     if suite and (problem := suite_problem(suite, result, reference)):
         raise ValueError(problem)

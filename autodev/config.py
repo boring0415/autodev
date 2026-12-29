@@ -128,16 +128,16 @@ def verification(repo: Path, project: Project) -> tuple[str, Suite | None]:
     if "CMakeLists.txt" in context.files("CMakeLists.txt"):
         return CMAKE_VERIFY, "CTest"
     files = set(context.files())
-    if _pytest_project(context, files):
-        if not project.image:
-            raise ValueError("Detected pytest. Set a local image containing pytest and project dependencies "
-                             "with autodev init --image IMAGE.")
-        return PYTEST_VERIFY, "pytest"
     # Do not mistake a dependency, sample project or nested subdirectory for the application.
     ignored = {"vendor", "third_party", "deps", "_deps", "examples", "benchmarks", "tests"}
     candidates = {Path(name).parent for name in files if name.endswith("/CMakeLists.txt")
                   and not ignored.intersection(Path(name).parts)}
     roots = sorted(path for path in candidates if not candidates.intersection(path.parents))
+    if _pytest_project(context, files) or (not roots and any(_pytest_test(name) for name in files)):
+        if not project.image:
+            raise ValueError("Detected pytest. Set a local image containing pytest and project dependencies "
+                             "with autodev init --image IMAGE.")
+        return PYTEST_VERIFY, "pytest"
     if len(roots) == 1:
         return cmake_verify(roots[0].as_posix()), "CTest"
     if roots:
@@ -145,6 +145,14 @@ def verification(repo: Path, project: Project) -> tuple[str, Suite | None]:
                          + ", ".join(str(path) for path in roots[:8]))
     raise ValueError("No build/test command detected. Use --verify-command or save one with "
                      "autodev init --image IMAGE --verify-command 'your test command'.")
+
+
+def _pytest_test(name: str) -> bool:
+    """Infer a suite without config only from conventional project-level Python tests."""
+    if not name.endswith(".py") or ("/" in name and not name.startswith(("test/", "tests/"))):
+        return False
+    filename = name.rpartition("/")[2]
+    return filename.startswith("test_") or filename.endswith("_test.py")
 
 
 def _pytest_project(context: ToolContext, files: set[str]) -> bool:

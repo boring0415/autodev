@@ -18,3 +18,15 @@ python -m pytest -q tests/test_cpp_sandbox_integration.py -k 'repairs_after or d
 第一组也可以直接运行 `autodev demo`，通过 `autodev show --diff` 查看补丁。第二组的集成测试将工程置于包含中文和空格的子目录，使用 `--worktree` 隔离已有本地文件。测试会检查模型收到的两次不同失败、原工作树的文件及导出补丁的 `git apply --check` 结果。
 
 要自行尝试模型，可以复制任一工程到新的独立目录，初始化 Git 并提交原始文件，然后在该目录运行 `autodev verify` 查看初始故障。配置模型后执行 `autodev run "修复编译错误和时长换算，保留所有测试"` 会请求所配的模型服务，可能产生费用。
+
+## 新增回归测试的两个场景
+
+[项目集成测试](../tests/test_project_suites_integration.py) 在临时目录建立另外两组工程，不需要模型密钥。在上面的 C++ 镜像和测试依赖就绪后执行以下命令。
+
+```bash
+docker build -f Dockerfile.sandbox.pytest -t autodev-pytest-sandbox:latest .
+python -m pytest -q tests/test_project_suites_integration.py
+```
+
+- C++ 库可以编译，但起初没有注册用例。第一轮加入回归测试，确认错误实现会失败。第二轮修复减法函数，保留这条用例。
+- Python 工程只有常规测试文件，没有 pytest 配置。起初 1 项失败、1 项通过。修复向上取整并新增边界用例后，3 项全部通过。

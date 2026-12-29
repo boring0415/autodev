@@ -21,7 +21,14 @@ from .privacy import check_public, redact
 from .providers import LLMProvider, ProviderError, unique_json_object
 from .state import AgentState, CommandResult, Phase
 from .tools.base import Tool, ToolContext, ToolResult
-from .verification import BUILTIN_SUITES, Suite, suite_problem, suite_summary
+from .verification import (
+    BUILTIN_SUITES,
+    Suite,
+    failure_hint,
+    suite_problem,
+    suite_summary,
+    toolchain_issue,
+)
 
 TOOL_INPUTS = {
     "list_files": {},
@@ -150,18 +157,19 @@ class Agent:
                 self._fail(result.error or f"Could not run the {self.suite} baseline.", Phase.VERIFY)
                 return False
         baseline = state.baseline_result
+        if problem := toolchain_issue(self.suite, baseline):
+            self._fail(problem, Phase.VERIFY)
+            return False
         if baseline.timed_out or baseline.exit_code in (None, 125, 126, 127):
             reason = "Baseline timed out." if baseline.timed_out else f"Check Docker and the {self.suite} toolchain."
             self._fail(reason + " " + diagnosis(baseline), Phase.VERIFY)
-            return False
-        if self.suite == "pytest" and baseline.exit_code == 1 and "No module named pytest" in baseline.stderr:
-            self._fail("Install pytest in the sandbox image, or select a different image with --image.", Phase.VERIFY)
             return False
         summary = suite_summary(self.suite, baseline.stdout) or f"build/test exit {baseline.exit_code}"
         if not reuse:
             self._event("baseline", "Before edits: " + summary, exit_code=baseline.exit_code)
         if baseline.exit_code and not self.feedback:
-            self.feedback = "Diagnose this pre-existing failure: " + diagnosis(baseline)
+            reason = failure_hint(self.suite, baseline) or diagnosis(baseline)
+            self.feedback = "Diagnose this pre-existing failure: " + reason
         return True
 
     def _run_turns(self, provider: LLMProvider) -> None:
@@ -406,7 +414,7 @@ class Agent:
         if test.timed_out:
             self.feedback = "Verification timed out."
         elif not test.succeeded:
-            reason = diagnosis(test)
+            reason = failure_hint(self.suite, test) or diagnosis(test)
             self.feedback = f"Verification exited {test.exit_code}. " + reason
             if reason:
                 outcome += " · " + reason.splitlines()[0][:200]
