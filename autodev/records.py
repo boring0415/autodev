@@ -154,6 +154,8 @@ class RunRecord(BaseModel):
         lines.append(status)
         if self.status == "running" and state.activity:
             lines.append("Current action: " + display_text(state.activity))
+        if state.plan:
+            lines.append("Plan: " + display_text(" / ".join(state.plan)))
         if state.summary:
             lines.append(f"{'Summary' if self.verified else 'Reason'}: {display_text(state.summary)}")
         usage = self.usage

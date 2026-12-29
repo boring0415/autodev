@@ -44,6 +44,23 @@ def recorded_arguments(arguments: dict) -> dict:
     return recorded
 
 
+def tool_label(name: str, arguments: dict) -> str:
+    """Show intent and location without copying queries, code or command arguments to the log."""
+    label = {
+        "list_files": "Inspect files", "search_code": "Search code", "read_file": "Read",
+        "edit_file": "Write", "replace_text": "Replace text in", "git_diff": "Review changes",
+        "run_command": "Run diagnostic in Docker",
+    }.get(name, name)
+    path = arguments.get("path")
+    if isinstance(path, str):
+        label += " " + path[:200]
+    if name == "read_file" and ("start_line" in arguments or "end_line" in arguments):
+        start, end = arguments.get("start_line", 1), arguments.get("end_line")
+        if type(start) is int and (end is None or type(end) is int):
+            label += f" lines {start}..{end or ''}"
+    return label
+
+
 def diagnosis(result: CommandResult) -> str:
     """Favor the first actionable diagnostic over build-system cleanup messages."""
     output = redact(result.stderr + "\n" + result.stdout)

@@ -30,8 +30,9 @@ def history(limit: int, repo: Path | None, as_json: bool) -> int:
             if repo and str(repo.resolve()) not in (record.state.repository_path, record.source_repository):
                 continue
             details = record.details()
-            row = {key: details[key] for key in ("id", "status", "started_at", "repository", "task",
+            row = {key: details[key] for key in ("id", "status", "started_at", "repository", "source_repository", "task",
                                                  "modified_files", "model_turns", "duration_seconds")}
+            row["scripted"] = record.model == "scripted" and not record.usage.requests
         except (OSError, ValueError):
             if repo:
                 continue
@@ -48,7 +49,11 @@ def history(limit: int, repo: Path | None, as_json: bool) -> int:
         for row in rows:
             started = row.get("started_at")
             when = datetime.fromtimestamp(started).strftime("%Y-%m-%d %H:%M") if started else " " * 16
-            project = Path(row.get("repository", "")).name
+            project = Path(row.get("source_repository", "")).name
+            if row.get("scripted"):
+                project = "demo [scripted]"
+            elif row.get("source_repository") != row.get("repository"):
+                project += " [worktree]"
             task = display_text(row.get("task", ""), 80)
             print(terminal_text(f"{row['id'][:10]}  {when}  {row['status']:11}  {project}  {task}".rstrip()))
         print("Inspect a run with autodev show <id>.")

@@ -44,7 +44,12 @@ def test_demo_uses_only_packaged_assets_and_offline_replies(tmp_path, cli_home, 
     monkeypatch.setattr(demo, "check_image", lambda _: "pinned")
     monkeypatch.setattr(DockerRunner, "run", run)
     assert app(["demo", "--build"]) == 0
-    assert "no model API calls" in capsys.readouterr().out
+    output = capsys.readouterr().out
+    assert "no model API calls" in output
+    assert "VERIFY  Checking candidate 1 in Docker" in output and "Verification exit 8" in output
+    assert "fractional: expected 1.5, got 1" in output
+    assert output.count("baseline: exit") == 1 and "Before edits:" not in output
+    assert "read_file" not in output and "Read average.cpp" in output
     assert recipes == [(demo.assets() / "Dockerfile.sandbox.cpp").read_bytes()]
     assert recipes[0] != b"UNTRUSTED"
     assert len(snapshots) == 4 and demo.WRONG in snapshots[1] and snapshots[2] == snapshots[3]
@@ -52,6 +57,7 @@ def test_demo_uses_only_packaged_assets_and_offline_replies(tmp_path, cli_home, 
     record = RunRecord.read(directory)
     assert record.model == "scripted" and record.verified and record.usage.requests == 0
     assert record.state.verification_runs == 2 and record.state.llm_calls == 8
+    assert app(["history"]) == 0 and "demo [scripted]" in capsys.readouterr().out
     assert app(["show", "--diff"]) == 0
     assert demo.FIXED in capsys.readouterr().out
     assert json.loads((directory / "independent-verification.json").read_text())["exit_code"] == 0

@@ -94,6 +94,7 @@ def test_failed_run_review_and_cumulative_resume(project, tmp_path):
     assert "error: unexpected value" in cli("show", prefix, "--verification")
     assert "candidate" in cli("show", "--diff")
     assert "5/5" in cli("show", prefix)
+    assert "Plan: Fix source and add text" in cli("show", prefix)
     assert json.loads(cli("show", "--json")) == failed
     assert "修复值" in cli("history")
     assert json.loads(cli("history", "--json"))[0]["id"] == failed["id"]
@@ -232,8 +233,22 @@ def test_dirty_worktree_isolation_and_continuation_use_only_head(project, tmp_pa
     second = json.loads(cli("resume", "--json"))
     assert second["repository"] == str(isolated) and second["verified"]
     assert before == original_state() and (isolated / "source.txt").read_text() == "done\n"
+    assert f"{repo.name} [worktree]" in cli("history")
     assert len(json.loads(cli("history", "--repo", str(repo), "--json"))) == 2
     assert "-original\n+done" in cli("show", "--diff")
+
+
+def test_cli_and_log_show_ranges_and_failures_but_not_private_queries(project):
+    _, cli, actions, _, checks = project
+    actions.extend([tool("search_code", query="not-for-log"),
+                    tool("read_file", path="source.txt", start_line=1, end_line=1),
+                    tool("replace_text", path="source.txt", old="original", new="edit-body"), FINISH])
+    checks.append(CommandResult(exit_code=2, stderr="source.txt:1:2: error: missing value\nmake: Error 2"))
+    output = cli("run", "repair", "--verify-command", "check", "--max-iterations", "4", code=1)
+    assert "Read source.txt lines 1..1" in output
+    assert "Verification exit 2 · source.txt:1:2: error: missing value" in output
+    log = (run_directories()[0] / "run.jsonl").read_text()
+    assert "not-for-log" not in output + log and "edit-body" not in log
 
 
 def test_isolated_preflight_failure_has_no_extra_checkout(project, monkeypatch):

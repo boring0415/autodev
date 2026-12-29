@@ -8,7 +8,13 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from .feedback import command_view, diagnosis, recent_observations, recorded_arguments
+from .feedback import (
+    command_view,
+    diagnosis,
+    recent_observations,
+    recorded_arguments,
+    tool_label,
+)
 from .logging import JsonlLogger, display_text
 from .privacy import check_public, redact
 from .providers import LLMProvider, ProviderError
@@ -120,8 +126,8 @@ class Agent:
 
     def _baseline(self) -> bool:
         state = self.state
+        reuse = state.baseline_result is not None
         if state.baseline_result is None:
-            self._event("baseline_start", f"Running {self.suite} before edits")
             result = self._call_tool("run_command", {"command": self.verify_command, "timeout": 120})
             state.baseline_result = self._command_result(result)
             if not state.baseline_result:
@@ -136,7 +142,8 @@ class Agent:
             self._fail("Install pytest in the sandbox image, or select a different image with --image.", Phase.VERIFY)
             return False
         summary = suite_summary(self.suite, baseline.stdout) or f"build/test exit {baseline.exit_code}"
-        self._event("baseline", "Before edits: " + summary, exit_code=baseline.exit_code)
+        if not reuse:
+            self._event("baseline", "Before edits: " + summary, exit_code=baseline.exit_code)
         if baseline.exit_code and not self.feedback:
             self.feedback = "Diagnose this pre-existing failure: " + diagnosis(baseline)
         return True
@@ -232,7 +239,7 @@ class Agent:
             state.current_phase = Phase.PLAN
             state.plan = [redact(item) for item in items]
             self.feedback = ""
-            self._event("plan", "Plan: " + " / ".join(items)[:500])
+            self._event("plan", " / ".join(items)[:500])
         elif kind == "tool":
             name = action.get("tool")
             arguments = action.get("arguments", {})
@@ -267,10 +274,12 @@ class Agent:
 
     def _call_tool(self, name: str, arguments: dict[str, Any]) -> ToolResult:
         state = self.state
-        path = arguments.get("path")
-        label = name + (" " + path[:200] if isinstance(path, str) else "")
-        if name == "run_command" and state.current_phase == Phase.VERIFY:
-            label = f"Checking candidate {state.verification_runs} in Docker"
+        label = tool_label(name, arguments)
+        if name == "run_command":
+            if state.current_phase == Phase.VERIFY:
+                label = f"Checking candidate {state.verification_runs} in Docker"
+            elif state.current_phase == Phase.ANALYZE:
+                label = f"Running {self.suite} before edits"
         self._event("tool_start", label, tool=name)
         try:
             result = self.tools[name].run(self.context, **arguments)
@@ -331,6 +340,8 @@ class Agent:
         if state.verification_issue:
             state.tool_history[-1]["verification_issue"] = state.verification_issue
             outcome += " rejected: " + state.verification_issue
+        elif test and test.exit_code and (reason := diagnosis(test)):
+            outcome += " · " + reason.splitlines()[0][:200]
         self._event("verification", f"Verification {outcome}",
                     exit_code=test.exit_code if test else None, timed_out=test.timed_out if test else None)
         if state.verification_passed:
@@ -372,7 +383,8 @@ class Agent:
             "run_start", "llm_call", "plan", "baseline", "verification", "run_end",
         }):
             self.checkpoint(self)
-        if self.progress and event not in ("llm_call", "run_end") and not (
-            event == "tool_call" and (metadata.get("ok") or state.current_phase == Phase.VERIFY)
+        system_check = metadata.get("tool") == "run_command" and state.current_phase != Phase.EXECUTE
+        if self.progress and event not in ("llm_call", "run_start", "run_end") and not (
+            event == "tool_call" and (metadata.get("ok") or system_check)
         ):
             self.progress(f"[{state.iteration}/{state.max_iterations}] {state.current_phase.value}  {message}")
