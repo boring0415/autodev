@@ -35,8 +35,16 @@ def repository_root(path: Path, *, discover: bool = False) -> Path:
     result = git(repo, "rev-parse", "--show-toplevel")
     if result.returncode and b"not a git repository" in result.stderr.lower():
         raise ValueError("Run inside a Git project or pass --repo PATH. Try 'autodev demo --build' for a sample.")
-    raw = output(result).rstrip(b"\r\n")
-    root = Path(os.fsdecode(raw)).resolve()
+    # Git adds one newline. On POSIX a second newline can be part of a different checkout's name.
+    raw = output(result).removesuffix(b"\n")
+    name = os.fsdecode(raw.removesuffix(b"\r") if os.name == "nt" else raw)
+    if not Path(name).is_absolute() or any(
+        ord(c) < 32 or 127 <= ord(c) < 160 or 0xD800 <= ord(c) <= 0xDFFF for c in name
+    ):
+        raise ValueError("Invalid Git working tree path. Use a UTF-8 path without control characters.")
+    root = Path(name).resolve(strict=True)
+    if not repo.is_relative_to(root):
+        raise ValueError("Git points outside this directory tree. Check core.worktree or pass the working tree root.")
     if root != repo and not discover:
         raise ValueError(f"Choose the Git working tree root: {root}")
     return root

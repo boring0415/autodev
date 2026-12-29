@@ -138,3 +138,25 @@ def test_unrelated_git_environment_cannot_redirect_checks(saved, tmp_path, monke
     monkeypatch.setenv("GIT_INDEX_FILE", str(foreign / ".git/index"))
     assert repository_root(saved.repository_root) == saved.repository_root
     saved.check_edits()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="control characters are invalid in Windows paths")
+@pytest.mark.parametrize("suffix", ["\n", "\r", "\r\n", "\t", "\x1b", "\udcff"])
+def test_discovery_never_trims_one_project_name_into_another(tmp_path, suffix):
+    for name in ("project", "project" + suffix):
+        repo = tmp_path / name
+        try:
+            (repo / "src").mkdir(parents=True)
+        except (UnicodeError, OSError):
+            pytest.skip("filesystem does not accept this directory name")
+        git(repo, "init", "-q")
+    with pytest.raises(ValueError, match="working tree path"):
+        repository_root(repo / "src", discover=True)
+
+
+def test_discovery_rejects_git_pointing_at_a_separate_project(make_repo):
+    repo = make_repo({"a": "one"})
+    other = make_repo({"b": "two"}, name="other")
+    git(repo, "config", "core.worktree", str(other))
+    with pytest.raises(ValueError, match="outside"):
+        repository_root(repo, discover=True)
