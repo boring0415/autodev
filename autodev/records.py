@@ -16,6 +16,7 @@ from .providers.openai_compatible import Usage
 from .state import AgentState, CommandResult, FileChange, Phase
 from .storage import atomic_write, home, read_data, run_active
 from .verification import Suite, redact_test_output, suite_problem, suite_summary
+from .workspace import ToolContext
 
 
 class RunRecord(BaseModel):
@@ -62,6 +63,12 @@ class RunRecord(BaseModel):
         if self.evidence.get(name) != digest:
             atomic_write(self.directory / name, text)
             self.evidence[name] = digest
+
+    def restore(self, context: ToolContext) -> None:
+        """A removed worktree must never redirect a continuation into the user's checkout."""
+        if context.repository_root != Path(self.state.repository_path):
+            raise ValueError("The saved checkout now points elsewhere. Review its location before continuing.")
+        context.restore(self.base_commit, self.files)
 
     def capture(self, agent: Agent, *, independent: CommandResult | None = None) -> None:
         """Write complete snapshots. An interrupted write must not corrupt a prior checkpoint."""

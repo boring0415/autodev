@@ -266,6 +266,25 @@ def test_isolated_preflight_failure_has_no_extra_checkout(project, monkeypatch):
     assert worktrees() == initial and not run_directories()
 
 
+def test_removed_isolated_worktree_cannot_redirect_resume_or_verification(project):
+    repo, cli, actions, views, checks = project
+    actions.append(ProviderError("temporary outage"))
+    failed = json.loads(cli("run", "fix", "--worktree", "--verify-command", "check", "--json", code=1))
+    isolated = Path(failed["repository"])
+    subprocess.run(["git", "worktree", "remove", str(isolated)], cwd=repo, check=True)
+    try:
+        isolated.symlink_to(repo, target_is_directory=True)
+    except OSError:
+        pytest.skip("directory symlinks unavailable")
+    actions.extend([READ, EDIT, FINISH])
+    checks.append(CommandResult(exit_code=0))
+    assert "points elsewhere" in cli("verify", "--run", failed["id"], code=1)
+    assert "points elsewhere" in cli("resume", failed["id"], code=1)
+    assert (repo / "source.txt").read_text() == "original\n"
+    assert len(views) == len(checks) == 1 and len(run_directories()) == 1
+    assert json.loads(cli("show", failed["id"], "--json")) == failed
+
+
 def test_credential_in_task_or_verification_is_rejected_before_work(project):
     repo, cli, actions, views, _ = project
     for args in (("run", "fix " + KEY, "--verify-command", "check"),

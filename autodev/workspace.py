@@ -76,6 +76,7 @@ def _original_text(repo: Path, commit: str, name: str, expected: str) -> str:
 class ToolContext:
     repository_root: Path
     base_commit: str = field(default="", init=False)
+    _root_info: os.stat_result = field(init=False, repr=False)
     _seen: dict[str, str] = field(default_factory=dict, init=False)
     _partial: dict[str, tuple[int, int]] = field(default_factory=dict, init=False)
     _original: dict[str, str | None] = field(default_factory=dict, init=False)
@@ -84,6 +85,7 @@ class ToolContext:
 
     def __post_init__(self) -> None:
         self.repository_root = self.repository_root.resolve(strict=True)
+        self._root_info = self.repository_root.stat()
         if (self.repository_root / ".git").exists():
             self.base_commit = head(self.repository_root)
             raw = output(git(self.repository_root, "ls-files", "--cached", "-z"))
@@ -104,7 +106,12 @@ class ToolContext:
             raise ValueError(f"restricted path: {relative_path!r}")
         return parts
 
+    def _check_root(self) -> None:
+        if not os.path.samestat(self._root_info, self.repository_root.lstat()):
+            raise ValueError("The working tree root changed during this run. Review the original checkout.")
+
     def safe_path(self, relative_path: str, *, must_exist: bool = False) -> Path:
+        self._check_root()
         path = self.repository_root
         info = None
         for part in self._parts(relative_path):
@@ -221,6 +228,7 @@ class ToolContext:
                 "content": contents[begin:stop]}
 
     def check_edits(self) -> None:
+        self._check_root()
         for name in self._original:
             target, _ = self._target(name)
             if (not target.exists() or _text(target) != self._seen[name]

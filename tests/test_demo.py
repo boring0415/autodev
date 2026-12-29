@@ -65,6 +65,23 @@ def test_demo_uses_only_packaged_assets_and_offline_replies(tmp_path, cli_home, 
     assert json.loads((directory / "independent-verification.json").read_text())["exit_code"] == 0
 
 
+def test_demo_with_an_aliased_home_is_still_recognized_as_scripted(cli_home, tmp_path, monkeypatch, capsys):
+    alias = tmp_path / "alias"
+    try:
+        alias.symlink_to(cli_home, target_is_directory=True)
+    except OSError:
+        pytest.skip("directory symlinks unavailable")
+    for name in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, str(alias))
+    monkeypatch.setattr(demo, "check_image", lambda _: "local")
+    monkeypatch.setattr(DockerRunner, "run", lambda *args, **kwargs: CommandResult(exit_code=125))
+    assert app(["demo"]) == 1
+    record = RunRecord.read(run_directories()[0])
+    assert record.scripted
+    assert app(["resume", record.state.run_id]) == 1
+    assert "scripted demo" in capsys.readouterr().err
+
+
 @pytest.mark.parametrize(("failure", "expected"), [
     ("baseline", "failed"), ("interrupt", "interrupted"), ("regression", "failed"),
 ])

@@ -11,7 +11,8 @@ from typing import IO
 
 
 def home() -> Path:
-    root = Path.home() / ".autodev"
+    # Git reports physical roots even when the user's home itself has an alias.
+    root = Path.home().resolve() / ".autodev"
     if root.is_symlink() or root.is_junction():
         raise ValueError("AutoDev's data directory must not be a link.")
     return root

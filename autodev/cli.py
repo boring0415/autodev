@@ -119,7 +119,7 @@ def verify_only(args: argparse.Namespace) -> int:
         before = None
         if saved:
             context = ToolContext(repo)
-            context.restore(saved.base_commit, saved.files)
+            saved.restore(context)
             command, suite, image = saved.verify_command, saved.suite, saved.image
             reference = saved.state.first_suite_result or saved.state.baseline_result
             print(f"Rechecking {saved.state.run_id[:10]} without changing its recorded result.")
@@ -177,6 +177,19 @@ def report(record: RunRecord, agent: Agent, as_json: bool) -> int:
         if record.source_repository != record.state.repository_path and record.files and "final.diff" in record.evidence:
             print(f"Export the isolated changes with autodev show {short_id} --patch result.patch")
     return 0 if record.verified else 1
+
+
+def _continue_run(agent: Agent, parent: RunRecord) -> None:
+    parent.restore(agent.context)
+    state = agent.state
+    state.plan = parent.state.plan
+    state.modified_files = agent.context.changed_files()
+    if state.modified_files:
+        state.baseline_result = parent.state.baseline_result
+        state.first_suite_result = parent.state.first_suite_result
+    previous = diagnosis(parent.state.test_result) if parent.state.test_result else ""
+    agent.feedback = ("Continue the prior task. Read current files before editing. "
+                      + display_text(parent.state.summary) + " " + previous)
 
 
 def run(args: argparse.Namespace) -> int:
@@ -243,15 +256,7 @@ def run(args: argparse.Namespace) -> int:
                       checkpoint=record.capture)
         record.base_commit = agent.context.base_commit
         if parent:
-            agent.context.restore(parent.base_commit, parent.files)
-            state.plan = parent.state.plan
-            state.modified_files = agent.context.changed_files()
-            if state.modified_files:
-                state.baseline_result = parent.state.baseline_result
-                state.first_suite_result = parent.state.first_suite_result
-            previous = diagnosis(parent.state.test_result) if parent.state.test_result else ""
-            agent.feedback = ("Continue the prior task. Read current files before editing. "
-                              + display_text(parent.state.summary) + " " + previous)
+            _continue_run(agent, parent)
         private_directory(record.directory)
         progress(f"Repository: {repo}\nVerification in {image}: {verify}\nRun record: {record.directory}")
         agent.run()

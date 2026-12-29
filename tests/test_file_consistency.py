@@ -66,6 +66,22 @@ def test_file_replaced_or_edited_during_read_is_not_adopted(tmp_path, monkeypatc
     assert read_data(target) == b"user update"
 
 
+def test_replaced_checkout_root_cannot_be_written_even_with_identical_files(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "source").write_text("before")
+    context = ToolContext(repo)
+    context.read("source")
+    repo.rename(tmp_path / "old")
+    repo.mkdir()
+    (repo / "source").write_text("before")
+    with pytest.raises(ValueError, match="root changed"):
+        context.edit("source", "after")
+    with pytest.raises(ValueError, match="root changed"):
+        context.check_edits()
+    assert (repo / "source").read_text() == (tmp_path / "old" / "source").read_text() == "before"
+
+
 @pytest.mark.parametrize("change", ["content", "replacement", "deletion", "add"])
 def test_verify_does_not_accept_an_outdated_docker_snapshot(
     make_repo, cli_home, monkeypatch, capsys, change,
