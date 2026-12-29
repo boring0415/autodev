@@ -45,6 +45,40 @@ def test_repeated_read_stops_early_and_does_not_fill_history(tmp_path):
     assert [call["tool"] for call in state.tool_history] == ["list_files", "read_file"]
 
 
+@pytest.mark.parametrize("name", ["read_file", "search_code", "list_files"])
+def test_equivalent_paths_and_defaults_cannot_repeat_the_same_observation(tmp_path, name):
+    (tmp_path / "main.cpp").write_text("int main() {}")
+    actions = []
+    for i in range(1, 10):
+        if name == "list_files":
+            args = {"path": "./" * i}
+        elif name == "search_code":
+            args = {"path": "./" * i + "main.cpp", "query": "main", "pattern": None}
+        else:
+            args = {"path": "./" * i + "main.cpp", **({"start_line": 1, "end_line": None} if i % 2 else {})}
+        actions.append(tool(name, **args))
+    state, _ = play(tmp_path, actions)
+    assert state.llm_calls <= 3 and state.current_phase == Phase.FAILED
+    assert [call["tool"] for call in state.tool_history].count(name) == 1
+
+
+def test_edits_retire_old_search_hits_and_patches_but_keep_other_files(tmp_path):
+    (tmp_path / "source.cpp").write_text("int original = 0;\n")
+    (tmp_path / "doc.md").write_text("original description\n")
+    args = {"path": "source.cpp"}
+    state, views = play(tmp_path, [
+        tool("search_code", query="original"), tool("read_file", **args),
+        tool("replace_text", **args, old="original", new="first_attempt"), tool("git_diff"),
+        tool("replace_text", **args, old="first_attempt", new="final_value"), tool("git_diff"),
+        SUBMIT,
+    ], ToolResult(True, {"exit_code": 0}))
+    assert state.verification_passed
+    search, _, _, old, _, current = views[-1]["tool_history"]
+    assert [hit["path"] for hit in search["result"]["output"]] == ["doc.md"]
+    assert "edited" in old["result"]["output"] and "first_attempt" not in json.dumps(views[-1])
+    assert "+int final_value = 0;" in current["result"]["output"]
+
+
 def test_cycles_do_not_consume_the_entire_budget(tmp_path):
     pair = [tool("search_code", query="nothing"), tool("list_files")]
     state, _ = play(tmp_path, pair * 7)

@@ -58,7 +58,8 @@ Return one JSON object per turn, using one of these formats:
 {"action":"finish","status":"failure","summary":"why you cannot complete the task"}
 Submit success when the whole change is ready. The system will run the configured verification in
 Docker. After failure, diagnose the error and edit before resubmitting unless feedback allows a
-retry of the same edits. Preserve tests.
+retry of the same edits. Existing tests are protected. Add regressions in new files, preserving
+prior CTest registrations. Only tracked project files and your own new files are available.
 Avoid repeating identical actions. turns_remaining counts turns after this reply. Reserve a final
 turn to submit the completed change or report what remains."""
 
@@ -79,6 +80,18 @@ def _parse_action(raw: str) -> dict:
         allowed = ", ".join(sorted(_ACTION_FIELDS[kind]))
         raise ValueError(f"Return only one {kind} action with these fields: {allowed}.")
     return action
+
+
+def _observation_args(name: str, args: dict) -> dict:
+    """Compare equivalent reads without changing the path or arguments passed to a tool."""
+    view = {key: value for key, value in args.items() if value is not None}
+    if isinstance(path := view.get("path"), str) and path:
+        view["path"] = Path(path).as_posix()
+    if name in ("list_files", "search_code") and view.get("path") == ".":
+        del view["path"]
+    if name == "read_file" and view.get("start_line") == 1:
+        del view["start_line"]
+    return view
 
 
 class Agent:
@@ -234,12 +247,15 @@ class Agent:
         if action.get("action") != "tool" or name not in ("list_files", "search_code", "read_file", "git_diff"):
             return False
         args = action.get("arguments", {})
+        if not isinstance(args, dict):
+            return False
+        requested = _observation_args(name, args)
         for call in reversed(self.state.tool_history[-6:]):
             if call["result"].get("modified_files"):
                 break
             if call["tool"] != name or not call["result"]["ok"]:
                 continue
-            if call["arguments"] == args:
+            if _observation_args(name, call["arguments"]) == requested:
                 return True
             if name == "read_file":
                 # A different range may have replaced write permission or displaced a large read.

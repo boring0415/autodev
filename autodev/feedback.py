@@ -119,9 +119,17 @@ def _file_overview(names: list[str], task: str, scope: str | None) -> tuple[list
     return _preview(ranked, 4300), directories
 
 
-def _preview_list(name: str, output: list, task: str, path: str | None) -> tuple[list, dict]:
-    rows = _preview(output)
+def _preview_list(name: str, output: list, task: str, path: str | None, changed: set[str]) -> tuple[list, dict]:
     metadata = {}
+    if name == "search_code":
+        if len(output) == 100:
+            metadata["match_limit"] = 100
+        if changed:
+            current = [hit for hit in output if hit["path"] not in changed]
+            if len(current) < len(output):
+                metadata["note"] = "Matches from edited files omitted. Search again for current text."
+            output = current
+    rows = _preview(output)
     if len(rows) < len(output):
         metadata.update(truncated=True, total=len(output))
         if name == "list_files":
@@ -132,8 +140,6 @@ def _preview_list(name: str, output: list, task: str, path: str | None) -> tuple
             for hit in output:
                 groups.setdefault(hit["path"], []).append(hit)
             rows = _preview([hit for group in zip_longest(*groups.values()) for hit in group if hit])
-    if name == "search_code" and len(output) == 100:
-        metadata["match_limit"] = 100
     return rows, metadata
 
 
@@ -153,6 +159,8 @@ def recent_observations(history: list[dict[str, Any]], task: str = "") -> list[d
                 output = "[earlier read omitted; request the relevant line range if needed]"
             else:
                 shown_read = True
+        elif name == "git_diff" and changed and result["ok"]:
+            output = "[edited since this diff, use git_diff for current changes]"
         elif name == "run_command" and isinstance(output, dict):
             # The full current verification has its own field in the request.
             if call["phase"] in (Phase.VERIFY, Phase.ANALYZE):
@@ -162,7 +170,7 @@ def recent_observations(history: list[dict[str, Any]], task: str = "") -> list[d
                 output = {key: shorten(redact(value), 2500) if isinstance(value, str) else value
                           for key, value in output.items() if key != "ctest_cases"}
         elif isinstance(output, list):
-            output, metadata = _preview_list(name, output, task, path)
+            output, metadata = _preview_list(name, output, task, path, changed)
             entry.update(metadata)
         elif isinstance(output, str):
             output = shorten(output, 6000)
