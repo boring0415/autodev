@@ -104,53 +104,64 @@ class ToolContext:
             raise ValueError(f"restricted path: {relative_path!r}")
         return parts
 
-    def safe_path(self, relative_path: str) -> Path:
+    def safe_path(self, relative_path: str, *, must_exist: bool = False) -> Path:
         path = self.repository_root
+        info = None
         for part in self._parts(relative_path):
             path = path / part
-            if path.is_symlink() or path.is_junction():
+            try:
+                info = path.lstat()
+            except FileNotFoundError:
+                if must_exist:
+                    raise ValueError("missing file") from None
+                info = None
+                continue  # edit_file can create a new folder or file.
+            if stat.S_ISLNK(info.st_mode) or path.is_junction():
                 raise ValueError("symbolic links and junctions are excluded")
-            if path.is_dir() and (path / ".git").exists():
+            if stat.S_ISDIR(info.st_mode) and os.path.lexists(path / ".git"):
                 raise ValueError("nested repositories are excluded")
-        if path.exists() and (not path.is_file() or path.stat().st_nlink != 1):
+        if info and (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1):
             raise ValueError("expected a regular file without hard links")
         return path
 
-    def files(self, path: str | None = None, pattern: str | None = None) -> list[str]:
+    def _names(self) -> Iterator[str]:
+        if self._tracked is not None:
+            yield from self._tracked.union(self._original)
+            return
         root = self.repository_root
+        for directory, dirs, files in os.walk(root):
+            dirs[:] = [d for d in dirs if not _excluded(d)
+                       and not (Path(directory) / d).is_junction()
+                       and not os.path.lexists(Path(directory) / d / ".git")]
+            yield from ((Path(directory) / f).relative_to(root).as_posix() for f in files)
+
+    def visible_files(self, path: str | None = None, pattern: str | None = None) -> Iterator[tuple[str, Path]]:
+        """Recheck each path immediately before use, stopping when a search has enough matches."""
         if pattern is not None and (not isinstance(pattern, str) or not 1 <= len(pattern) <= 256
                                     or any(c in pattern for c in ("/", "\\", "\0"))):
             raise ValueError("pattern must be a filename glob like '*.cpp'. Use path for the directory.")
         if isinstance(path, str) and ("*" in path or "?" in path):
             raise ValueError("Use pattern for filename wildcards and path for a specific directory.")
         scope = Path(*self._parts(path)).as_posix() if path is not None and path not in (".", "./") else ""
-        if self._tracked is not None:
-            names = self._tracked.union(self._original)
-        else:
-            names = []
-            for directory, dirs, files in os.walk(root):
-                dirs[:] = [d for d in dirs if not _excluded(d)
-                           and not (Path(directory) / d).is_junction()
-                           and not (Path(directory) / d / ".git").exists()]
-                names.extend((Path(directory) / f).relative_to(root).as_posix() for f in files)
-        visible = []
-        for name in names:
+        for name in sorted(self._names()):
             if scope and name != scope and not name.startswith(scope + "/"):
                 continue
             if pattern and not fnmatchcase(name.rpartition("/")[2], pattern):
                 continue
             try:
-                if self.safe_path(name).is_file():
-                    visible.append(name)
+                source = self.safe_path(name, must_exist=True)
             except ValueError:
                 continue
-        return sorted(visible)
+            yield name, source
+
+    def files(self, path: str | None = None, pattern: str | None = None) -> list[str]:
+        return [name for name, _ in self.visible_files(path, pattern)]
 
     def search_sources(self, path: str | None, pattern: str | None) -> Iterator[tuple[str, str]]:
         """Share the text and credential limits of read_file without granting write access."""
-        for name in self.files(path, pattern):
+        for name, source in self.visible_files(path, pattern):
             try:
-                yield name, _text(self.safe_path(name))
+                yield name, _text(source)
             except (OSError, ValueError):
                 continue
 

@@ -19,12 +19,10 @@ def _snapshot(context: ToolContext, destination: Path) -> dict[str, os.stat_resu
     """Publish only ordinary, visible files into the container's read-only input."""
     remaining = 128 * 1024**2
     key = api_key().encode("utf-8")
-    names = context.files()
     inputs = {}
-    if len(names) > 10000:
-        raise ValueError("sandbox snapshot exceeds 10,000 files")
-    for name in names:
-        source = context.safe_path(name)
+    for name, source in context.visible_files():
+        if len(inputs) >= 10_000:
+            raise ValueError("sandbox snapshot exceeds 10,000 files")
         target = destination / name
         target.parent.mkdir(parents=True, exist_ok=True)
         with open_regular(source) as stream, target.open("wb") as copy:

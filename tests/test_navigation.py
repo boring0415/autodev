@@ -59,3 +59,31 @@ def test_long_line_search_shows_the_match_and_its_column(tmp_path):
     row, = result.output
     assert row["column"] == 901 and row["truncated"]
     assert "needle" in row["text"] and len(row["text"]) == 512
+
+
+def test_search_stops_at_the_match_limit_without_traversing_unrelated_files(tmp_path, monkeypatch):
+    (tmp_path / "first").write_text("match\n" * 100)
+    (tmp_path / "later").write_text("match\n")
+    context = ToolContext(tmp_path)
+    visited = []
+    check = context.safe_path
+
+    def inspect(name, **options):
+        visited.append(name)
+        return check(name, **options)
+
+    monkeypatch.setattr(context, "safe_path", inspect)
+    result = default_tools()["search_code"].run(context, query="match")
+    assert result.ok and len(result.output) == 100 and visited == ["first"]
+    assert context.files() == ["first", "later"]
+
+
+def test_parent_is_checked_at_the_time_of_use(make_repo):
+    repo = make_repo({"first": "ordinary", "lib/source": "ordinary"})
+    context = ToolContext(repo)
+    paths = context.visible_files()
+    assert next(paths) == ("first", repo / "first")
+    (repo / "lib" / ".git").write_text("gitdir: elsewhere\n")
+    assert list(paths) == []
+    assert context.files() == ["first"]
+    assert list(context.search_sources("lib", None)) == []
