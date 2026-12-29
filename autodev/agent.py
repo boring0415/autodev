@@ -286,7 +286,7 @@ class Agent:
             state.verification_issue = ""
             state.verification_passed = False
         self._event("tool_call", "OK" if result.ok else (result.error or "Tool failed.")[:300],
-                    tool=name, ok=result.ok)
+                    tool=name, ok=result.ok, edited=bool(result.modified_files))
         return result
 
     @staticmethod
@@ -363,8 +363,14 @@ class Agent:
         if self.logger:
             self.logger.event(phase=state.current_phase.value, event=event, iteration=state.iteration,
                               message=message, **metadata)
-        if self.checkpoint and event in {"run_start", "llm_call", "tool_call", "plan", "baseline",
-                                         "verification", "run_end"}:
+        if event not in {"tool_call", "run_end"}:
+            state.activity = message
+        # Save before slow requests, immediately after edits and on all outcome changes.
+        command_start = event == "tool_start" and metadata.get("tool") == "run_command"
+        edited = event == "tool_call" and metadata.get("edited")
+        if self.checkpoint and (command_start or edited or event in {
+            "run_start", "llm_call", "plan", "baseline", "verification", "run_end",
+        }):
             self.checkpoint(self)
         if self.progress and event not in ("llm_call", "run_end") and not (
             event == "tool_call" and (metadata.get("ok") or state.current_phase == Phase.VERIFY)

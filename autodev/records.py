@@ -1,7 +1,10 @@
 """Private, resumable run records. Each continuation keeps its parent's evidence intact."""
 
+import hashlib
 import json
 import re
+import time
+from datetime import datetime
 from pathlib import Path
 
 from pydantic import BaseModel, Field
@@ -12,7 +15,7 @@ from .privacy import redact
 from .providers.openai_compatible import Usage
 from .state import AgentState, FileChange, Phase
 from .storage import atomic_write, home, read_data, run_active
-from .verification import Suite, suite_summary
+from .verification import Suite, suite_problem, suite_summary
 
 
 class RunRecord(BaseModel):
@@ -26,6 +29,7 @@ class RunRecord(BaseModel):
     source_repository: str
     parent_id: str | None = None
     files: dict[str, FileChange] = Field(default_factory=dict)
+    evidence: dict[str, str] = Field(default_factory=dict)
     usage: Usage = Field(default_factory=Usage)
 
     @property
@@ -38,14 +42,33 @@ class RunRecord(BaseModel):
 
     @property
     def verified(self) -> bool:
-        return self.state.current_phase == Phase.FINISH and self.state.verification_passed
+        state, test = self.state, self.state.test_result
+        return (self.status == "verified" and state.current_phase == Phase.FINISH and state.verification_passed
+                and bool(self.files) and state.verification_runs > 0 and not state.verification_issue
+                and test is not None and test.exit_code == 0 and not test.timed_out)
+
+    @property
+    def elapsed(self) -> float | None:
+        if self.status == "running" and self.state.started_at:
+            return round(max(0, time.time() - self.state.started_at), 1)
+        return self.state.duration_seconds
+
+    def _save_evidence(self, name: str, text: str) -> None:
+        digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+        if self.evidence.get(name) != digest:
+            atomic_write(self.directory / name, text)
+            self.evidence[name] = digest
 
     def capture(self, agent: Agent) -> None:
         """Write complete snapshots. An interrupted write must not corrupt a prior checkpoint."""
         files = agent.context.checkpoint()
-        if files != self.files or not (self.directory / "final.diff").exists():
-            atomic_write(self.directory / "final.diff", agent.context.diff())
+        if files != self.files or "final.diff" not in self.evidence:
+            self._save_evidence("final.diff", agent.context.diff())
             self.files = files
+        if (self.state.baseline_result or self.state.verification_runs) and (log := _verification_log(self.state)):
+            self._save_evidence("verification.txt", redact(log))
+        if self.status != "running":
+            atomic_write(self.directory / "summary.txt", self.summary() + "\n")
         data = self.model_dump(mode="json", exclude={"state": {"tool_history", "last_command_result"}})
         # Preserve file hashes and paths exactly. Prompts and full read results are never saved.
         state = data["state"]
@@ -58,21 +81,27 @@ class RunRecord(BaseModel):
                     command[field] = redact(command[field])
                 if command.get("ctest_cases"):
                     command["ctest_cases"] = [(redact(name), status) for name, status in command["ctest_cases"]]
+        # Publish the checkpoint after the evidence it describes.
         atomic_write(self.directory / "run.json", json.dumps(data, ensure_ascii=False) + "\n")
-        if self.state.baseline_result or self.state.verification_runs:
-            atomic_write(self.directory / "verification.txt", redact(_verification_log(self.state)))
-        if self.status != "running":
-            atomic_write(self.directory / "summary.txt", self.summary() + "\n")
 
     @classmethod
     def read(cls, directory: Path) -> "RunRecord":
         try:
             record = cls.model_validate_json(read_data(directory / "run.json"))
-        except ValueError as exc:
+            if record.state.started_at is not None:
+                datetime.fromtimestamp(record.state.started_at)
+        except (ValueError, OverflowError, OSError) as exc:
             raise ValueError(f"Missing or invalid checkpoint for {directory.name}. Review its files manually.") from exc
-        if (record.state.run_id != directory.name or not Path(record.state.repository_path).is_absolute()
-                or set(record.files) != set(record.state.modified_files)):
+        state = record.state
+        if (state.run_id != directory.name or not Path(state.repository_path).is_absolute()
+                or not Path(record.source_repository).is_absolute() or set(record.files) != set(state.modified_files)
+                or (state.current_phase == Phase.FINISH) != record.verified
+                or (record.status == "verified") != record.verified):
             raise ValueError(f"Inconsistent checkpoint for {directory.name}.")
+        if record.verified and record.suite and state.test_result and suite_problem(
+            record.suite, state.test_result, state.first_suite_result or state.baseline_result
+        ):
+            raise ValueError(f"Inconsistent verification results for {directory.name}.")
         if record.status == "running" and not run_active(Path(record.state.repository_path), directory.name):
             record.state.final_status = "interrupted"
             record.state.summary = "Run stopped before its final report. Review the saved edits before resuming."
@@ -87,7 +116,8 @@ class RunRecord(BaseModel):
             "task": redact(state.task), "repository": state.repository_path,
             "source_repository": self.source_repository, "base_commit": self.base_commit,
             "model": self.model, "model_turns": state.llm_calls, "max_iterations": state.max_iterations,
-            "usage": vars(self.usage), "started_at": state.started_at, "duration_seconds": state.duration_seconds,
+            "usage": vars(self.usage), "started_at": state.started_at, "duration_seconds": self.elapsed,
+            "tool_calls": state.tool_calls, "activity": state.activity,
             "plan": state.plan, "modified_files": state.modified_files,
             "verification_runs": state.verification_runs, "verified": self.verified, "suite": self.suite,
             "baseline_exit_code": baseline.exit_code if baseline else None,
@@ -111,6 +141,8 @@ class RunRecord(BaseModel):
             verification += " rejected: " + state.verification_issue
         if self.status == "running":
             status = f"Task in progress during {phase.value}"
+        elif self.status == "interrupted":
+            status = f"Task interrupted during {phase.value}"
         else:
             status = "Task completed" if self.verified else f"Task failed during {phase.value}"
         lines = [f"Run {state.run_id}", f"Task: {display_text(state.task)}", f"Repository: {state.repository_path}",
@@ -120,6 +152,8 @@ class RunRecord(BaseModel):
         if self.source_repository != state.repository_path:
             lines.append(f"Isolated from {self.source_repository} at {self.base_commit[:12]}")
         lines.append(status)
+        if self.status == "running" and state.activity:
+            lines.append("Current action: " + display_text(state.activity))
         if state.summary:
             lines.append(f"{'Summary' if self.verified else 'Reason'}: {display_text(state.summary)}")
         usage = self.usage
@@ -129,8 +163,8 @@ class RunRecord(BaseModel):
             turns += f" · {usage.requests} HTTP requests ({usage.retries} retries)"
         if usage.reported_calls:
             turns += f" · {usage.total_tokens} tokens reported for {usage.reported_calls} turns"
-        if state.duration_seconds is not None:
-            turns += f" · {state.duration_seconds:.1f}s"
+        if (elapsed := self.elapsed) is not None:
+            turns += f" · {elapsed:.1f}s"
         lines.append(turns)
         if baseline := state.baseline_result:
             lines.append("Before edits: " + (suite_summary(self.suite, baseline.stdout) or f"exit {baseline.exit_code}"))
@@ -158,7 +192,7 @@ def _verification_log(state: AgentState) -> str:
                       command.get("stdout", ""), command.get("stderr") or result["error"] or ""])
         if issue := call.get("verification_issue"):
             lines.append("Rejected: " + issue)
-    return "\n".join(lines) + "\n"
+    return "\n".join(lines) + "\n" if lines else ""
 
 
 def run_directories() -> list[Path]:

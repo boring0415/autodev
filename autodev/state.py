@@ -1,7 +1,7 @@
 from enum import Enum
-from typing import Any
+from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class Phase(str, Enum):
@@ -26,12 +26,14 @@ class CommandResult(BaseModel):
 class FileChange(BaseModel):
     """Enough to match a previous edit without storing another copy of the source."""
 
-    before: str | None
-    after: str
-    mode: int
+    before: str | None = Field(pattern=r"^[a-f0-9]{64}$")
+    after: str = Field(pattern=r"^[a-f0-9]{64}$")
+    mode: int = Field(ge=0, le=0o7777)
 
 
 class AgentState(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)
+
     task: str
     repository_path: str
     max_iterations: int = Field(default=16, gt=0)
@@ -49,7 +51,8 @@ class AgentState(BaseModel):
     verification_issue: str = ""
     verification_runs: int = 0
     verification_passed: bool = False
-    final_status: str = "pending"
+    final_status: Literal["pending", "verified", "failed", "interrupted"] = "pending"
+    activity: str = ""
     summary: str = ""
     run_id: str = ""
     started_at: float | None = None

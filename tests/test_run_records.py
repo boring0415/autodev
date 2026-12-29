@@ -327,3 +327,58 @@ def test_recheck_never_upgrades_a_failed_run_or_switches_images(project, monkeyp
         assert "active" in cli("verify", "--run", run_id, code=1)
     monkeypatch.setattr("autodev.cli.check_image", lambda _: "different")
     assert "image has changed" in cli("verify", "--run", run_id, code=1)
+
+
+def test_inconsistent_completed_records_are_unreadable_instead_of_claiming_success(project):
+    _, cli, actions, _, checks = project
+    actions.extend([READ, EDIT, FINISH])
+    checks.append(CommandResult(exit_code=0))
+    saved = json.loads(cli("run", "fix", "--verify-command", "check", "--json"))
+    path = Path(saved["directory"]) / "run.json"
+    original = path.read_text()
+    for field, value in (("started_at", 1e300), ("started_at", float("nan")), ("final_status", "failed"),
+                         ("test_result", None), ("test_result", {"exit_code": 6}), ("verification_passed", False),
+                         ("current_phase", "FAILED"), ("verification_runs", 0)):
+        checkpoint = json.loads(original)
+        checkpoint["state"][field] = value
+        path.write_text(json.dumps(checkpoint))
+        assert "unreadable" in cli("history")
+        assert "error" in json.loads(cli("show", "--json", code=1))
+        assert "error" in json.loads(cli("resume", "--json", code=1))
+    path.write_text(original)
+    assert json.loads(cli("show", "--json")) == saved
+
+
+def test_changed_evidence_cannot_be_displayed_or_exported_as_the_original(project, tmp_path):
+    _, cli, actions, _, checks = project
+    actions.extend([READ, EDIT, FINISH])
+    checks.append(CommandResult(exit_code=0, stdout="original checks"))
+    cli("run", "fix", "--verify-command", "check")
+    directory, = run_directories()
+    output = tmp_path / "export.diff"
+    for name, option in (("verification.txt", "--verification"), ("final.diff", "--diff")):
+        (directory / name).write_text("tampered\n")
+        assert "differs" in cli("show", option, code=1)
+    assert "differs" in cli("show", "--patch", str(output), code=1)
+    assert not output.exists()
+
+
+def test_evidence_written_only_after_completed_checks(project, monkeypatch):
+    from autodev.storage import atomic_write
+
+    _, cli, actions, _, checks = project
+    writes = []
+
+    def track(path, text):
+        if path.name == "verification.txt":
+            writes.append(text)
+        return atomic_write(path, text)
+
+    monkeypatch.setattr("autodev.records.atomic_write", track)
+    actions.extend([READ, EDIT, FINISH, READ, tool("replace_text", path="source.txt", old="candidate", new="done"),
+                    FINISH])
+    checks.extend([CommandResult(exit_code=2, stderr="build failed"), CommandResult(exit_code=0)])
+    cli("run", "fix", "--verify-command", "check")
+    assert len(writes) == 2
+    assert "exit 2" in writes[0] and "exit 0" not in writes[0]
+    assert "exit 2" in writes[1] and "exit 0" in writes[1]

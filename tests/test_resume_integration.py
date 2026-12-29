@@ -81,6 +81,9 @@ def test_process_crash_keeps_a_safe_checkpoint_and_pinned_verification(tmp_path)
             assert received.wait(25), "CLI did not reach the interrupted turn"
             active, = invoke("history")
             assert active["status"] == "running" and active["modified_files"] == ["v.txt"]
+            progress = invoke("show")
+            assert progress["activity"] == "Requesting next action"
+            assert progress["tool_calls"] >= 3 and progress["duration_seconds"] >= 0
             assert "active" in invoke("resume", code=1)["error"]
             assert target.read_bytes() == b"draft\n"
             first.kill()
