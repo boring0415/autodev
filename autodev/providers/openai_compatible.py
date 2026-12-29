@@ -1,6 +1,5 @@
 """OpenAI-compatible chat completions with bounded, observable transport retries."""
 
-import json
 import os
 import time
 from collections.abc import Callable
@@ -11,7 +10,8 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from . import ProviderError, unique_json_object
+from ..json_io import parse_object
+from . import ProviderError
 
 _TRANSIENT = {408, 429, 500, 502, 503, 504}
 _MAX_RETRIES = 2
@@ -98,7 +98,7 @@ def _completion(response: httpx.Response, usage: Usage) -> str:
             raise ProviderError("Model response exceeded 4 MiB. Request a smaller edit.")
         data.extend(chunk)
     try:
-        body = json.loads(data, object_pairs_hook=unique_json_object)
+        body = parse_object(data)
         choice = body["choices"][0]
         message = choice["message"]
         if not isinstance(message, dict) or message.get("role", "assistant") != "assistant":

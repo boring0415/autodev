@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 
 from .agent import Agent
 from .feedback import diagnosis
+from .json_io import parse_object
 from .logging import display_text
 from .privacy import redact
 from .providers.openai_compatible import Usage
@@ -115,7 +116,7 @@ class RunRecord(BaseModel):
     @classmethod
     def read(cls, directory: Path) -> "RunRecord":
         try:
-            record = cls.model_validate_json(read_data(directory / "run.json"))
+            record = cls.model_validate(parse_object(read_data(directory / "run.json")))
             if record.state.started_at is not None:
                 datetime.fromtimestamp(record.state.started_at)
         except (ValueError, OverflowError, OSError) as exc:

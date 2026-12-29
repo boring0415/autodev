@@ -7,6 +7,7 @@ from pathlib import Path
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
+from .json_io import parse_object
 from .privacy import api_key, check_public
 from .providers.openai_compatible import OpenAICompatibleProvider, chat_endpoint
 from .storage import atomic_write, home, private_directory, read_data
@@ -52,7 +53,8 @@ class Project(BaseModel):
 
 
 class Settings(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True,
+    # Project dictionary keys are physical paths. Preserve every character, including spaces.
+    model_config = ConfigDict(extra="forbid", strict=True,
                               protected_namespaces=("model_validate", "model_dump"))
 
     base_url: str | None = None
@@ -66,7 +68,7 @@ class Settings(BaseModel):
         if not path.exists() and not path.is_symlink():
             return cls()
         try:
-            return cls.model_validate_json(read_data(path))
+            return cls.model_validate(parse_object(read_data(path)))
         except ValueError:
             raise ValueError(f"Invalid {path}. Check the JSON settings. Keep LLM_API_KEY in the environment.") from None
 

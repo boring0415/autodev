@@ -16,6 +16,33 @@ URL = "https://model.example/v1"
 SECRET = "private-model-token"
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows trims trailing spaces from paths")
+def test_project_paths_keep_significant_whitespace_on_reload_and_reset(make_repo, cli_home):
+    plain = make_repo({"a": ""}, "project")
+    spaced = make_repo({"a": ""}, "project ")
+    for repo, tag in ((plain, "ordinary"), (spaced, "space")):
+        assert app(["init", "--repo", str(repo), "--image", tag, "--verify-command", f"test-{tag}"]) == 0
+    settings = Settings.load()
+    assert settings.project(plain).verify_command == "test-ordinary"
+    assert settings.project(spaced).verify_command == "test-space"
+    assert app(["init", "--repo", str(spaced), "--reset-project"]) == 0
+    assert set(Settings.load().projects) == {str(plain)}
+
+
+@pytest.mark.parametrize("text", [
+    '{"model":"one","model":"two"}',
+    '{"projects":{"p":{"verify_command":"one","verify_command":"two"}}}',
+    r'{"model":"\ud800"}',
+])
+def test_init_does_not_overwrite_ambiguous_or_unencodable_settings(cli_home, text, capsys):
+    config = cli_home / ".autodev/config.json"
+    config.parent.mkdir()
+    config.write_text(text)
+    assert app(["init", "--model-timeout", "23"]) == 1
+    assert "config.json" in capsys.readouterr().err
+    assert config.read_text() == text
+
+
 def test_init_and_reuse_saved_settings_without_touching_the_repo(make_repo, cli_home, monkeypatch, capsys):
     repo = make_repo({"src/x": "source", ".env": "LLM_MODEL=untrusted", "autodev.json": '{"image": "untrusted"}'})
     monkeypatch.chdir(repo)

@@ -5,7 +5,8 @@ from contextlib import suppress
 from datetime import datetime
 from pathlib import Path
 
-from .logging import display_text, print_json, terminal_text
+from .json_io import print_json
+from .logging import display_text, terminal_text
 from .records import RunRecord, run_directories, select_run
 from .repository import repository_root
 from .storage import atomic_write, read_data

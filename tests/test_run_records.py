@@ -415,6 +415,21 @@ def test_inconsistent_completed_records_are_unreadable_instead_of_claiming_succe
     assert json.loads(cli("show", "--json")) == saved
 
 
+def test_ambiguous_checkpoint_cannot_supply_a_verification_command(project):
+    _, cli, actions, _, checks = project
+    actions.extend([READ, EDIT, FINISH])
+    checks.append(CommandResult(exit_code=0))
+    saved = json.loads(cli("run", "fix", "--verify-command", "check", "--json"))
+    path = Path(saved["directory"]) / "run.json"
+    record = path.read_text().strip()
+    for bad in (record[:-1] + ',"verify_command":"other"}', '{"state":' + '[' * 1500 + ']}'):
+        path.write_text(bad)
+        assert "unreadable" in cli("history")
+        assert "error" in json.loads(cli("show", "--json", code=1))
+        assert "invalid checkpoint" in cli("verify", "--run", saved["id"], code=1)
+        assert path.read_text() == bad
+
+
 def test_patch_export_leaves_no_partial_file_after_disk_failure(project, tmp_path, monkeypatch):
     _, cli, actions, _, checks = project
     actions.extend([READ, EDIT, FINISH])

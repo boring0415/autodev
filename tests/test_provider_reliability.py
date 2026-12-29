@@ -203,6 +203,8 @@ def test_compatible_text_completion_reasons(reason):
     b'{"error":"private","choices":[{"message":{"content":"apply"}}]}',
     b'{"choices":[{"error":"private","message":{"content":"apply"}}]}',
     b'{"choices":[{"message":{"content":"private","content":"apply"}}]}',
+    br'{"choices":[{"message":{"content":"\ud800"}}]}',
+    b'{"choices":[{"message":{"content":"apply"}}],"usage":{"total_tokens":1e999}}',
     b'{"choices":[{"message":{"role":"user","content":"apply"}}]}',
 ])
 def test_an_invalid_reply_cannot_be_hidden_by_an_http_success(payload):

@@ -14,9 +14,9 @@ from .agent import Agent
 from .config import DEFAULT_IMAGE
 from .diagnostics import check_image
 from .feedback import diagnosis
+from .json_io import parse_object
 from .logging import display_text, terminal_text
 from .privacy import child_env
-from .providers import unique_json_object
 from .records import RunRecord
 from .repository import clean_repository, git, output
 from .sandbox.docker_runner import DockerRunner
@@ -188,7 +188,7 @@ def repair(directory: Path, image: str) -> Agent:
     read_data(directory / "report.txt")  # Never append to a linked report from a different directory.
     agent = _agent(directory, image, verbose=True)
     try:
-        saved = json.loads(read_data(directory / "baseline.json"), object_pairs_hook=unique_json_object)
+        saved = parse_object(read_data(directory / "baseline.json"))
         baseline = CommandResult.model_validate(saved)
     except (ValueError, RecursionError):
         raise RuntimeError("Invalid baseline.json. Run --prepare-only in a new directory.") from None

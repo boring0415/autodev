@@ -16,9 +16,10 @@ from .feedback import (
     recorded_arguments,
     tool_label,
 )
+from .json_io import parse_object
 from .logging import JsonlLogger, display_text
 from .privacy import check_public, redact
-from .providers import LLMProvider, ProviderError, unique_json_object
+from .providers import LLMProvider, ProviderError
 from .state import AgentState, CommandResult, Phase
 from .tools.base import Tool, ToolContext, ToolResult
 from .verification import (
@@ -68,11 +69,7 @@ def _parse_action(raw: str) -> dict:
     if not isinstance(raw, str) or len(raw) > 512_000:
         raise ValueError("Expected a JSON action under 512k characters.")
     fence = re.fullmatch(r"```(?:json)?\s*\n(.*?)\n\s*```", raw.strip(), re.IGNORECASE | re.DOTALL)
-    action = json.loads(fence[1] if fence else raw, object_pairs_hook=unique_json_object)
-    if not isinstance(action, dict):
-        raise ValueError("Expected one JSON object.")
-    # Do not let invalid Unicode or non-finite numbers poison later prompts or recorded state.
-    json.dumps(action, ensure_ascii=False, allow_nan=False).encode("utf-8")
+    action = parse_object(fence[1] if fence else raw)
     kind = action.get("action")
     if not isinstance(kind, str) or kind not in _ACTION_FIELDS:
         raise ValueError("Use a plan, tool or finish action.")

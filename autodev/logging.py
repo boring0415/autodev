@@ -1,16 +1,9 @@
 import json
-import sys
 import time
 from pathlib import Path
 from typing import Any
 
 from .privacy import redact
-
-
-def print_json(value: object) -> None:
-    """Keep machine results valid even on terminals without Unicode support."""
-    encoding = getattr(sys.stdout, "encoding", "") or ""
-    print(json.dumps(value, ensure_ascii=encoding.lower() not in {"utf8", "utf-8"}, allow_nan=False))
 
 
 def terminal_text(value: str) -> str:

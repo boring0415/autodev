@@ -13,7 +13,8 @@ from .agent import Agent
 from .config import DEFAULT_IMAGE, Project, Settings, verification
 from .demo import demo
 from .diagnostics import check_image, doctor
-from .logging import display_text, print_json, terminal_text
+from .json_io import print_json
+from .logging import display_text, terminal_text
 from .privacy import check_public
 from .providers.openai_compatible import model_client
 from .records import RunRecord, select_run
