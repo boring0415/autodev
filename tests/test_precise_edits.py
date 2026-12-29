@@ -125,3 +125,14 @@ def test_read_large_file_in_windows_and_edit_a_specific_line(tmp_path):
     assert page.output["content"].endswith("int n4999 = 4999;\n")
     context.replace("large.cpp", "n4999 = 4999", "n4999 = -1")
     assert (tmp_path / "large.cpp").read_text() == text.replace("n4999 = 4999", "n4999 = -1")
+
+
+def test_reserved_components_and_credential_files_stay_out_of_tools(tmp_path):
+    context = ToolContext(tmp_path)
+    for name in ("NUL", "com1.txt", "a/Lpt².conf", "src/AUX/main.cpp", "COM1 .file", "conout$",
+                 "trailing.", "bad?name", "wild*card", "a|b", "src/hello:secret", ".envrc", "id_ecdsa",
+                 ".curlrc", ".bash_history", "sub/id_ed25519_sk"):
+        with pytest.raises(ValueError, match="restricted path"):
+            context.edit(name, "private")
+    assert not list(tmp_path.iterdir())
+    assert context.edit("源 文件/console.cpp", "hello") == "源 文件/console.cpp"

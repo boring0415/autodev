@@ -5,6 +5,7 @@ import hashlib
 import io
 import os
 import stat
+import sys
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path, PureWindowsPath
@@ -13,11 +14,19 @@ from .repository import changes, git, head, output
 from .state import FileChange
 from .verification import protect_tests
 
+if sys.version_info >= (3, 13):
+    from ntpath import isreserved as _reserved
+else:
+    def _reserved(name: str) -> bool:
+        return PureWindowsPath(name).is_reserved()
+
+
 MAX_TEXT = 128 * 1024
 MAX_VIEW = 12_000
 _EXCLUDED = {
     ".git", ".autodev", ".ssh", ".aws", ".gnupg", ".netrc", ".npmrc", ".pypirc",
-    ".git-credentials", ".docker", ".kube", "id_rsa", "id_ed25519",
+    ".git-credentials", ".docker", ".kube", ".envrc", ".curlrc", ".bash_history",
+    "id_rsa", "id_dsa", "id_ecdsa", "id_ecdsa_sk", "id_ed25519", "id_ed25519_sk",
     ".venv", ".tools", "__pycache__", ".pytest_cache", "node_modules", "build",
 }
 
@@ -80,8 +89,9 @@ class ToolContext:
             raise ValueError("path must be a relative file name")
         portable = PureWindowsPath(relative_path)
         parts = Path(relative_path).parts
-        if (not parts or portable.anchor or ".." in portable.parts or ":" in relative_path
-                or any(_excluded(p) or PureWindowsPath(p).is_reserved() or p.endswith((" ", "."))
+        if (not parts or portable.anchor or ".." in portable.parts
+                or any(c in relative_path for c in ':*?"<>|')
+                or any(_excluded(p) or _reserved(p) or p.endswith((" ", "."))
                        for p in portable.parts)
                 or any(ord(c) < 32 or 0xD800 <= ord(c) <= 0xDFFF for c in relative_path)):
             raise ValueError(f"restricted path: {relative_path!r}")
