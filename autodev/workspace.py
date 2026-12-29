@@ -11,6 +11,7 @@ from pathlib import Path, PureWindowsPath
 
 
 MAX_TEXT = 128 * 1024
+MAX_VIEW = 12_000
 _EXCLUDED = {
     ".git", ".autodev", ".ssh", ".aws", ".gnupg", ".netrc", ".npmrc", ".pypirc",
     ".git-credentials", ".docker", ".kube", "id_rsa", "id_ed25519",
@@ -48,10 +49,17 @@ def _text(path: Path) -> str:
     return data.decode("utf-8")
 
 
+def _line_endings(content: str, original: str | None) -> str:
+    if original and "\r\n" in original and "\n" not in original.replace("\r\n", ""):
+        return content.replace("\r\n", "\n").replace("\n", "\r\n")
+    return content
+
+
 @dataclass
 class ToolContext:
     repository_root: Path
     _seen: dict[str, str] = field(default_factory=dict, init=False)
+    _partial: dict[str, tuple[int, int]] = field(default_factory=dict, init=False)
     _original: dict[str, str | None] = field(default_factory=dict, init=False)
     _tracked: set[str] | None = field(default=None, init=False)
 
@@ -61,7 +69,8 @@ class ToolContext:
             raw = _checked_git(_git(self.repository_root, "ls-files", "--cached", "-z"))
             self._tracked = {os.fsdecode(name) for name in raw.split(b"\0") if name}
 
-    def safe_path(self, relative_path: str) -> Path:
+    @staticmethod
+    def _parts(relative_path: str) -> tuple[str, ...]:
         if not isinstance(relative_path, str) or not relative_path:
             raise ValueError("path must be a relative file name")
         portable = PureWindowsPath(relative_path)
@@ -71,8 +80,11 @@ class ToolContext:
                        for p in portable.parts)
                 or any(ord(c) < 32 for c in relative_path)):
             raise ValueError(f"restricted path: {relative_path!r}")
+        return parts
+
+    def safe_path(self, relative_path: str) -> Path:
         path = self.repository_root
-        for part in parts:
+        for part in self._parts(relative_path):
             path = path / part
             if path.is_symlink() or path.is_junction():
                 raise ValueError("symbolic links and junctions are excluded")
@@ -82,8 +94,9 @@ class ToolContext:
             raise ValueError("expected a regular file without hard links")
         return path
 
-    def files(self) -> list[str]:
+    def files(self, path: str | None = None) -> list[str]:
         root = self.repository_root
+        scope = Path(*self._parts(path)).as_posix() if path is not None and path != "." else ""
         if self._tracked is not None:
             names = self._tracked.union(self._original)
         else:
@@ -95,6 +108,8 @@ class ToolContext:
                 names.extend((Path(directory) / f).relative_to(root).as_posix() for f in files)
         visible = []
         for name in names:
+            if scope and name != scope and not name.startswith(scope + "/"):
+                continue
             try:
                 if self.safe_path(name).is_file():
                     visible.append(name)
@@ -115,13 +130,45 @@ class ToolContext:
                 _checked_git(ignored)
         return target, name
 
-    def read(self, path: str) -> str:
+    def _current(self, path: str) -> tuple[str, str]:
         target, name = self._target(path)
         contents = _text(target)
         if name in self._seen and self._seen[name] != contents:
             raise ValueError(f"concurrent change to {name}; start a new run after review")
+        return name, contents
+
+    def read(self, path: str) -> str:
+        name, contents = self._current(path)
         self._seen[name] = contents
+        self._partial.pop(name, None)
         return contents
+
+    def read_window(self, path: str, start_line: int = 1, end_line: int | None = None) -> str | dict:
+        """Return complete lines and authorize replacements only within the displayed text."""
+        if (type(start_line) is not int or start_line < 1 or
+                end_line is not None and (type(end_line) is not int or end_line < start_line)):
+            raise ValueError("use positive, inclusive line numbers with start_line <= end_line")
+        name, contents = self._current(path)
+        lines = io.StringIO(contents).readlines()
+        if start_line > max(1, len(lines)):
+            raise ValueError(f"{name} has only {len(lines)} lines")
+        begin = sum(map(len, lines[:start_line - 1]))
+        stop = begin
+        last = start_line - 1
+        for line in lines[last:end_line]:
+            if stop - begin + len(line) > MAX_VIEW:
+                break
+            stop += len(line)
+            last += 1
+        if stop == begin and contents:
+            raise ValueError(f"line {start_line} exceeds the {MAX_VIEW}-character preview limit")
+        self._seen[name] = contents
+        if begin == 0 and stop == len(contents):
+            self._partial.pop(name, None)
+            return contents
+        self._partial[name] = (begin, stop)
+        return {"start_line": start_line, "end_line": last, "total_lines": len(lines),
+                "content": contents[begin:stop]}
 
     def check_edits(self) -> None:
         for name in self._original:
@@ -130,10 +177,38 @@ class ToolContext:
                 raise ValueError(f"concurrent change to {name}; start a new run after review")
 
     def edit(self, path: str, content: str) -> str:
+        target, name = self._target(path)
+        if name in self._partial:
+            raise ValueError(f"only part of {name} was read; use replace_text within that range")
+        return self._publish(target, name, content)
+
+    def replace(self, path: str, old: str, new: str) -> str:
+        if not isinstance(old, str) or not old or not isinstance(new, str):
+            raise ValueError("old must be non-empty text and new must be text")
+        target, name = self._target(path)
+        if name not in self._seen:
+            raise ValueError(f"read_file {name} before replacing text")
+        contents = self._seen[name]
+        old, new = _line_endings(old, contents), _line_endings(new, contents)
+        offset = contents.find(old)
+        if offset < 0:
+            raise ValueError("old text not found; read the current lines and include exact whitespace")
+        if contents.find(old, offset + 1) >= 0:
+            raise ValueError("old text must be unique; include more surrounding lines")
+        begin, stop = self._partial.get(name, (0, len(contents)))
+        if offset < begin or offset + len(old) > stop:
+            raise ValueError("read_file the lines to be changed before replacing text")
+        self._publish(target, name, contents[:offset] + new + contents[offset + len(old):])
+        if name in self._partial:
+            self._partial[name] = (begin, stop + len(new) - len(old))
+        return name
+
+    def _publish(self, target: Path, name: str, content: str) -> str:
+        old = self._seen.get(name)
+        if isinstance(content, str):
+            content = _line_endings(content, old)
         if not isinstance(content, str) or "\0" in content or len(content.encode("utf-8")) > MAX_TEXT:
             raise ValueError("content must be UTF-8 text up to 128 KiB")
-        target, name = self._target(path)
-        old = self._seen.get(name)
         if old is None and target.exists():
             raise ValueError(f"read_file {name} before editing it")
         if name not in self._original and self._tracked is not None:
@@ -141,8 +216,6 @@ class ToolContext:
                           "--untracked-files=all", "--", name)
             if _checked_git(status):
                 raise ValueError(f"{name} has changes outside this run; review them first")
-        if old is not None and "\r\n" in old and "\n" not in old.replace("\r\n", ""):
-            content = content.replace("\r\n", "\n").replace("\n", "\r\n")
         target.parent.mkdir(parents=True, exist_ok=True)
         stream = tempfile.NamedTemporaryFile(dir=target.parent, delete=False)
         temporary = Path(stream.name)

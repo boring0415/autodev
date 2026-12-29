@@ -7,27 +7,27 @@ from ..workspace import MAX_TEXT, ToolContext
 from .base import Tool, ToolResult
 
 
-def list_files(ctx: ToolContext) -> ToolResult:
-    return ToolResult(True, ctx.files())
+def list_files(ctx: ToolContext, *, path: str | None = None) -> ToolResult:
+    return ToolResult(True, ctx.files(path))
 
 
-def read_file(ctx: ToolContext, *, path: str) -> ToolResult:
-    return ToolResult(True, ctx.read(path))
+def read_file(ctx: ToolContext, *, path: str, start_line: int = 1, end_line: int | None = None) -> ToolResult:
+    return ToolResult(True, ctx.read_window(path, start_line, end_line))
 
 
-def search_code(ctx: ToolContext, *, query: str) -> ToolResult:
+def search_code(ctx: ToolContext, *, query: str, path: str | None = None) -> ToolResult:
     if not isinstance(query, str) or not query:
         raise ValueError("query must be non-empty text")
     matches = []
-    for name in ctx.files():
+    for name in ctx.files(path):
         try:
             with ctx.safe_path(name).open("rb") as stream:
                 data = stream.read(MAX_TEXT + 1)
             if len(data) > MAX_TEXT or b"\0" in data:
                 continue
-            for number, line in enumerate(data.decode("utf-8").splitlines(), 1):
+            for number, line in enumerate(data.decode("utf-8").split("\n"), 1):
                 if query in line:
-                    matches.append({"path": name, "line": number, "text": line[:512]})
+                    matches.append({"path": name, "line": number, "text": line.rstrip("\r")[:512]})
                     if len(matches) == 100:
                         return ToolResult(True, matches)
         except (OSError, ValueError):
@@ -37,6 +37,11 @@ def search_code(ctx: ToolContext, *, query: str) -> ToolResult:
 
 def edit_file(ctx: ToolContext, *, path: str, content: str) -> ToolResult:
     name = ctx.edit(path, content)
+    return ToolResult(True, name, modified_files=[name])
+
+
+def replace_text(ctx: ToolContext, *, path: str, old: str, new: str) -> ToolResult:
+    name = ctx.replace(path, old, new)
     return ToolResult(True, name, modified_files=[name])
 
 
@@ -68,4 +73,4 @@ def default_tools(image: str = "autodev-cpp-sandbox:latest") -> dict[str, Tool]:
         return ToolResult(ok, result.model_dump(), None if ok else error)
 
     return {fn.__name__: RegisteredTool(fn.__name__, fn)
-            for fn in (list_files, read_file, search_code, edit_file, run_command, git_diff)}
+            for fn in (list_files, read_file, search_code, edit_file, replace_text, run_command, git_diff)}
