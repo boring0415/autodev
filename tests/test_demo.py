@@ -13,6 +13,28 @@ from autodev.sandbox.docker_runner import DockerRunner
 from autodev.state import CommandResult
 
 
+@pytest.mark.parametrize(("unavailable", "hint"), [
+    ("git", "install git"), ("docker", "install docker"), ("engine", "start docker"),
+])
+def test_first_run_reports_missing_dependencies(cli_home, monkeypatch, capsys, unavailable, hint):
+    calls = []
+
+    def command(argv, **kwargs):
+        calls.append(argv[0])
+        if argv[0] == unavailable:
+            raise FileNotFoundError(argv[0])
+        if argv[0] == "docker":
+            raise subprocess.CalledProcessError(1, argv)
+        return subprocess.CompletedProcess(argv, 0, stdout="git version")
+
+    monkeypatch.setattr(subprocess, "run", command)
+    assert app(["demo", "--build"]) == 1
+    assert hint in capsys.readouterr().err.lower()
+    if unavailable == "git":
+        assert calls == ["git"]
+    assert not run_directories()
+
+
 def test_demo_tracks_its_own_build_file_despite_global_git_ignores(tmp_path, monkeypatch):
     ignore = tmp_path / "ignored files"
     ignore.write_text("*.txt\n")

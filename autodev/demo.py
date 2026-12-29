@@ -12,7 +12,7 @@ from uuid import uuid4
 
 from .agent import Agent
 from .config import DEFAULT_IMAGE
-from .diagnostics import check_image
+from .diagnostics import check_image, checked
 from .feedback import diagnosis
 from .json_io import parse_object
 from .logging import display_text, terminal_text
@@ -263,14 +263,18 @@ def _recorded_demo(directory: Path, image: str) -> None:
 def demo(build: bool, prepare_only: Path | None = None) -> int:
     if prepare_only and os.path.lexists(prepare_only):
         raise ValueError("Choose a new --prepare directory that does not already exist.")
+    # Check the fixture's prerequisite before downloading an image or reserving a run ID.
+    checked(["git", "--version"])
     if build:
         # Only send the installed Dockerfile, never the user's current directory as a build context.
-        try:
-            with (assets() / "Dockerfile.sandbox.cpp").open("rb") as recipe:
+        with (assets() / "Dockerfile.sandbox.cpp").open("rb") as recipe:
+            try:
                 subprocess.run(["docker", "build", "--tag", DEFAULT_IMAGE, "-"], stdin=recipe,
                                check=True, timeout=900, env=child_env())
-        except (subprocess.SubprocessError, FileNotFoundError) as exc:
-            raise ValueError("Sandbox build failed. Check Docker with docker info and review the build output.") from exc
+            except FileNotFoundError as exc:
+                raise ValueError("Install Docker Desktop or Docker Engine and ensure docker is on PATH.") from exc
+            except subprocess.SubprocessError as exc:
+                raise ValueError("Sandbox build failed. Start Docker, run docker info and review the build output.") from exc
     image = check_image(DEFAULT_IMAGE)
     destination = (prepare_only.resolve() if prepare_only else
                    private_directory(home() / "runs") / uuid4().hex)
