@@ -59,7 +59,7 @@ def _configure_project(settings: Settings, args: argparse.Namespace) -> list[str
         settings.projects[str(repo)] = project
         saved.append(f"Image: {project.image or DEFAULT_IMAGE} · Model turn limit: {project.max_iterations}")
         saved.append("Verification: " + (project.verify_command or
-                     (f"CMake in {project.cmake_dir}" if project.cmake_dir else "automatic")))
+                     (f"CMake in {project.cmake_dir!r}" if project.cmake_dir else "automatic")))
     return saved
 
 
@@ -286,7 +286,7 @@ class _Parser(argparse.ArgumentParser):
         elif message.startswith("unrecognized arguments:"):
             first = message.split(":", 1)[1].strip().split(" ", 1)[0].split("=", 1)[0]
             message = f"Unknown option {first}." if first.startswith("-") else "Unexpected argument. Quote the task."
-        raise _UsageError(f"{message} Try '{self.prog} --help'.")
+        raise _UsageError(f"{message.rstrip('.')}. Try '{self.prog} --help'.")
 
 
 def _nonempty(value: str) -> str:

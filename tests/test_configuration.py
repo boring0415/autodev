@@ -142,6 +142,16 @@ def test_cmake_dir_is_one_shell_argument(make_repo):
             verification(repo, Project(cmake_dir=invalid))
 
 
+@pytest.mark.parametrize("folder", [" core", "\u3000core"])
+def test_saved_cmake_selection_cannot_switch_to_a_similarly_named_project(folder, make_repo, cli_home):
+    repo = make_repo({"core/CMakeLists.txt": "", f"{folder}/CMakeLists.txt": ""})
+    assert app(["init", "--repo", str(repo), "--cmake-dir", folder]) == 0
+    options = Settings.load().project(repo)
+    assert options.cmake_dir == folder
+    assert shlex.split(verification(repo, options)[0])[:3] == ["cmake", "-S", folder]
+    assert verification(repo, Project(verify_command=f" {CMAKE_VERIFY} ")) == (CMAKE_VERIFY, "CTest")
+
+
 @pytest.mark.parametrize(("command", "suite"), [
     (CMAKE_VERIFY, "CTest"), (PYTEST_VERIFY, "pytest"), ("python -m pytest --color=no", "pytest"),
 ])

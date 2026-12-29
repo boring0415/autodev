@@ -5,7 +5,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 import httpx
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from .json_io import parse_object
 from .privacy import api_key, check_public
@@ -31,12 +31,18 @@ class MissingModelSettings(ValueError):
 
 
 class Project(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
+    model_config = ConfigDict(extra="forbid", strict=True)
 
     image: str | None = None
     verify_command: str | None = None
     cmake_dir: str | None = None
     max_iterations: int = Field(default=16, gt=0)
+
+    @field_validator("image", "verify_command")
+    @classmethod
+    def trim_setting(cls, value: str | None) -> str | None:
+        # A CMake directory is a path. Trimming it could select a different suite.
+        return value.strip() if value is not None else None
 
     @model_validator(mode="after")
     def validate_project(self) -> "Project":
@@ -46,7 +52,7 @@ class Project(BaseModel):
         if self.image is not None and (not self.image or self.image.startswith("-")
                                        or any(c.isspace() for c in self.image)):
             raise ValueError("Provide a local Docker image name.")
-        if any(text is not None and (not text or "\0" in text)
+        if any(text is not None and (not text.strip() or "\0" in text)
                for text in (self.image, self.verify_command, self.cmake_dir)):
             raise ValueError("Project settings must be non-empty text without NUL bytes.")
         return self
