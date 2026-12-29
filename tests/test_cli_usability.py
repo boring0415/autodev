@@ -108,6 +108,21 @@ def test_console_and_module_entry_points_and_ascii_stdout(cli_home):
     assert result.returncode == 1 and "找不到的目录🚀" in json.loads(result.stdout)["error"]
 
 
+@pytest.mark.skipif(os.name != "posix", reason="POSIX pipe semantics")
+def test_closed_reader_does_not_print_a_traceback_or_fail_at_shutdown(cli_home):
+    record = cli_home / ".autodev/runs" / ("a" * 32)
+    record.mkdir(parents=True)
+    (record / "verification.txt").write_text("test output\n" * 4000)
+    # Cover both a buffered write at exit and a long report that flushes immediately.
+    for args in (["history", "--json"], ["show", "--verification"]):
+        reader, writer = os.pipe()
+        os.close(reader)
+        with os.fdopen(writer, "wb") as pipe:
+            result = subprocess.run([sys.executable, "-m", "autodev", *args], cwd=cli_home,
+                                    stdout=pipe, stderr=subprocess.PIPE, timeout=20)
+        assert result.returncode == 1 and not result.stderr
+
+
 def test_saved_project_is_discovered_by_doctor_and_can_be_reset(make_repo, cli_home, monkeypatch, capsys):
     project = make_repo({"pytest.ini": "[pytest]\n", "src/main.py": ""})
     second = make_repo({"source.cpp": ""}, "another")

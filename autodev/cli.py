@@ -377,12 +377,7 @@ def _parse(argv: list[str]) -> argparse.Namespace | None:
     return args
 
 
-def app(argv: list[str] | None = None) -> int:
-    if argv is None:
-        argv = sys.argv[1:]
-        for stream in (sys.stdout, sys.stderr):
-            if isinstance(stream, TextIOWrapper):
-                stream.reconfigure(errors="backslashreplace")
+def _dispatch(argv: list[str]) -> int:
     try:
         args = _parse(argv)
     except _UsageError as exc:
@@ -410,6 +405,8 @@ def app(argv: list[str] | None = None) -> int:
         if args.command == "show":
             return show(args.id, diff=args.diff, verification=args.verification, patch=args.patch, as_json=args.json)
         return run(args)
+    except BrokenPipeError:
+        raise
     except (ValueError, OSError, RuntimeError) as exc:
         if getattr(args, "json", False):
             print_json({"error": terminal_text(str(exc))})
@@ -419,6 +416,24 @@ def app(argv: list[str] | None = None) -> int:
     except KeyboardInterrupt:
         print("AutoDev interrupted.", file=sys.stderr)
         return 130
+
+
+def app(argv: list[str] | None = None) -> int:
+    if argv is not None:
+        return _dispatch(argv)
+    for stream in (sys.stdout, sys.stderr):
+        if isinstance(stream, TextIOWrapper):
+            stream.reconfigure(errors="backslashreplace")
+    try:
+        try:
+            return _dispatch(sys.argv[1:])
+        finally:
+            sys.stdout.flush()
+    except BrokenPipeError:
+        # A reader such as head closed early. Prevent a second flush at Python shutdown.
+        with open(os.devnull, "w") as sink:
+            os.dup2(sink.fileno(), sys.stdout.fileno())
+        return 1
 
 
 if __name__ == "__main__":
