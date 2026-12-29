@@ -105,6 +105,18 @@ def test_long_rate_limit_does_not_busy_retry(monkeypatch):
         assert not delays and provider.usage.requests == 1
 
 
+def test_cancelled_backoff_does_not_count_an_unsent_retry(monkeypatch):
+    def interrupt(delay):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr("time.sleep", interrupt)
+    with httpx.Client(transport=httpx.MockTransport(lambda _: httpx.Response(429))) as client:
+        provider = OpenAICompatibleProvider("https://api.example", "key", "model", client)
+        with pytest.raises(KeyboardInterrupt):
+            provider.generate([])
+        assert provider.usage.requests == 1 and provider.usage.retries == 0
+
+
 def test_client_cannot_follow_redirects_or_send_a_key_to_a_redirect_target():
     def handle(request):
         assert request.url.host == "api.example"

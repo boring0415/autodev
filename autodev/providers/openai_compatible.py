@@ -155,6 +155,8 @@ class OpenAICompatibleProvider:
             attempt = 0
             while True:
                 self.usage.requests += 1
+                if attempt:
+                    self.usage.retries += 1
                 retry_after = ""
                 try:
                     with client.stream(
@@ -183,7 +185,6 @@ class OpenAICompatibleProvider:
                 if attempt == _MAX_RETRIES or delay > _MAX_DELAY:
                     raise ProviderError(f"{reason} {advice}")
                 attempt += 1
-                self.usage.retries += 1
                 if self.on_retry:
                     self.on_retry(f"{reason} Retrying in {delay:g}s ({attempt}/{_MAX_RETRIES}).")
                 time.sleep(delay)

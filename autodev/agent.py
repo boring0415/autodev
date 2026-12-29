@@ -190,9 +190,10 @@ class Agent:
         stalled = 0
         while self.can_iterate():
             state.iteration += 1
-            state.llm_calls += 1
             self._event("llm_call", "Requesting next action")
-            raw = provider.generate(self._messages())
+            messages = self._messages()
+            state.llm_calls += 1
+            raw = provider.generate(messages)
             try:
                 action = _parse_action(raw)
                 if self._repeating(action) or self._already_visible(action):
@@ -351,12 +352,14 @@ class Agent:
     def _call_tool(self, name: str, arguments: dict[str, Any]) -> ToolResult:
         state = self.state
         label = tool_label(name, arguments)
-        if name == "run_command":
-            if state.current_phase == Phase.VERIFY:
-                label = f"Checking candidate {state.verification_runs} in Docker"
-            elif state.current_phase == Phase.ANALYZE:
-                label = f"Running {self.suite} before edits"
+        verifying = name == "run_command" and state.current_phase == Phase.VERIFY
+        if verifying:
+            label = f"Checking candidate {state.verification_runs + 1} in Docker"
+        elif name == "run_command" and state.current_phase == Phase.ANALYZE:
+            label = f"Running {self.suite} before edits"
         self._event("tool_start", label, tool=name)
+        if verifying:
+            state.verification_runs += 1
         try:
             result = self.tools[name].run(self.context, **arguments)
         except (TypeError, ValueError, OSError) as exc:
@@ -397,7 +400,6 @@ class Agent:
         self._repeated_candidates = 0
         state.current_phase = Phase.VERIFY
         retrying = self._can_recheck()
-        state.verification_runs += 1
         result = self._call_tool("run_command", {"command": self.verify_command, "timeout": 120})
         test = state.test_result = state.last_command_result = self._command_result(result)
         self._assess(result, test)
