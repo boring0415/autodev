@@ -11,7 +11,7 @@ from .logging import display_text, redact
 from .providers.openai_compatible import Usage
 from .state import AgentState, FileChange, Phase
 from .storage import atomic_write, home, read_data, run_active
-from .verification import ctest_summary
+from .verification import Suite, suite_summary
 
 
 class RunRecord(BaseModel):
@@ -20,7 +20,7 @@ class RunRecord(BaseModel):
     image: str
     image_id: str
     verify_command: str
-    compare_ctest: bool
+    suite: Suite | None
     model: str
     source_repository: str
     parent_id: str | None = None
@@ -50,7 +50,7 @@ class RunRecord(BaseModel):
         state = data["state"]
         state["plan"] = [redact(item) for item in state["plan"]]
         state["task"] = redact(state["task"])
-        for key in ("baseline_result", "test_result"):
+        for key in ("baseline_result", "first_suite_result", "test_result"):
             if command := state[key]:
                 for field in ("stdout", "stderr"):
                     command[field] = redact(command[field])
@@ -78,6 +78,7 @@ class RunRecord(BaseModel):
 
     def details(self) -> dict:
         state = self.state
+        baseline, current = state.baseline_result, state.test_result
         return {
             "id": state.run_id, "parent_id": self.parent_id, "status": self.status,
             "phase": (state.failure_phase or state.current_phase).value,
@@ -86,7 +87,10 @@ class RunRecord(BaseModel):
             "model": self.model, "model_turns": state.llm_calls, "max_iterations": state.max_iterations,
             "usage": vars(self.usage), "started_at": state.started_at, "duration_seconds": state.duration_seconds,
             "plan": state.plan, "modified_files": state.modified_files,
-            "verification_runs": state.verification_runs, "verified": self.verified,
+            "verification_runs": state.verification_runs, "verified": self.verified, "suite": self.suite,
+            "baseline_exit_code": baseline.exit_code if baseline else None,
+            "baseline_summary": suite_summary(self.suite, baseline.stdout) if baseline else "",
+            "test_summary": suite_summary(self.suite, current.stdout) if current else "",
             "exit_code": state.test_result.exit_code if state.test_result else None,
             "timed_out": state.test_result.timed_out if state.test_result else None,
             "verification_issue": state.verification_issue, "verify_command": self.verify_command,
@@ -127,10 +131,10 @@ class RunRecord(BaseModel):
             turns += f" · {state.duration_seconds:.1f}s"
         lines.append(turns)
         if baseline := state.baseline_result:
-            lines.append("Before edits: " + (ctest_summary(baseline.stdout) or f"exit {baseline.exit_code}"))
+            lines.append("Before edits: " + (suite_summary(self.suite, baseline.stdout) or f"exit {baseline.exit_code}"))
         lines.append(f"Verification: {verification} ({state.verification_runs} system runs)")
-        if test and (counts := ctest_summary(test.stdout)):
-            lines.append("CTest: " + counts)
+        if test and (counts := suite_summary(self.suite, test.stdout)):
+            lines.append(f"{self.suite}: {counts}")
         paths = state.modified_files
         lines.append(f"Files modified ({len(paths)}): {', '.join(paths) or '(none)'}")
         if not self.verified and paths:

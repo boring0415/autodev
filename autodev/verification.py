@@ -1,13 +1,25 @@
-"""Policy for preserving existing tests and comparing default CTest runs."""
+"""Preserve the project's existing tests and check automatically selected suites."""
 
 import re
 import shlex
+import tomllib
 from collections import Counter
 from pathlib import PurePosixPath
+from typing import Literal
 
 from .state import CommandResult
 
 CTEST_COMMAND = "ctest --test-dir /tmp/autodev-build --output-on-failure --no-tests=error"
+Suite = Literal["CTest", "pytest"]
+PYTEST_FILES = {"pytest.ini", ".pytest.ini", "pytest.toml", ".pytest.toml"}
+
+
+def pytest_settings(content: str) -> object:
+    try:
+        tool = tomllib.loads(content).get("tool")
+    except (ValueError, RecursionError):
+        return None
+    return tool.get("pytest") if isinstance(tool, dict) else None
 
 
 def cmake_verify(source: str = ".") -> str:
@@ -40,8 +52,10 @@ def protect_tests(name: str, original: str | None, content: str) -> None:
         if (Counter(_REGISTRATION.findall(original)) - Counter(_REGISTRATION.findall(content))
                 or Counter(_OVERRIDE.findall(content)) - Counter(_OVERRIDE.findall(original))):
             raise ValueError("Preserve existing test registrations and do not add CTest skip or override rules.")
+    elif path.name == "pyproject.toml" and pytest_settings(original) != pytest_settings(content):
+        raise ValueError("Preserve the project's pytest settings.")
     elif (_TEST_DIRS.intersection(path.parts[:-1]) or _TEST_STEM.search(path.stem)
-          or path.name in {"conftest.py", "pytest.ini"}
+          or path.name == "conftest.py" or path.name in PYTEST_FILES
           or (path.suffix in {".cpp", ".cc", ".cxx", ".hpp"} and _TEST_MACRO.search(original))):
         raise ValueError(f"Existing test file {name} is protected. Fix the implementation or add a new test file.")
 
@@ -117,4 +131,34 @@ def ctest_problem(candidate: CommandResult, baseline: CommandResult | None = Non
             return "CTest lost or skipped existing tests: " + ", ".join(sorted(lost))[:500]
         if before and total < int(before[3]):
             return f"CTest test count decreased from {before[3]} to {total}."
+    return ""
+
+
+_PYTEST_COUNTS = re.compile(r"\b(\d{1,10}) (passed|failed|errors?|skipped|xfailed|xpassed|deselected|warnings?)\b")
+
+
+def suite_summary(suite: Suite | None, output: str) -> str:
+    if suite == "CTest":
+        return ctest_summary(output)
+    if suite == "pytest":
+        for line in reversed(output.splitlines()):
+            counts, _, duration = line.strip(" =\t\r").rpartition(" in ")
+            if _PYTEST_COUNTS.match(counts) and re.fullmatch(r"\d+(?:\.\d+)?s(?: \([\d:]+\))?", duration):
+                return counts
+    return ""
+
+
+def suite_problem(suite: Suite, candidate: CommandResult, baseline: CommandResult | None = None) -> str:
+    if suite == "CTest":
+        return ctest_problem(candidate, baseline)
+    counts = dict((status, int(n)) for n, status in _PYTEST_COUNTS.findall(suite_summary(suite, candidate.stdout)))
+    if not counts:
+        return "pytest did not report test counts. Check that the terminal summary is enabled."
+    if not counts.get("passed") or any(counts.get(key) for key in ("failed", "error", "errors")):
+        return "pytest must execute at least one passing test with no failures or errors."
+    if baseline:
+        before = _PYTEST_COUNTS.findall(suite_summary(suite, baseline.stdout))
+        required = sum(int(n) for n, status in before if status in ("passed", "failed"))
+        if counts["passed"] < required:
+            return f"pytest executed fewer tests: {counts['passed']} passed, expected at least {required}."
     return ""

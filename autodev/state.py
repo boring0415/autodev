@@ -43,6 +43,8 @@ class AgentState(BaseModel):
     tool_history: list[dict[str, Any]] = Field(default_factory=list)
     last_command_result: CommandResult | None = None
     baseline_result: CommandResult | None = None
+    # If the baseline failed to build, retain the first suite that did execute.
+    first_suite_result: CommandResult | None = None
     test_result: CommandResult | None = None
     verification_issue: str = ""
     verification_runs: int = 0

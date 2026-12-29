@@ -198,7 +198,7 @@ def demo(build: bool, prepare_only: Path | None = None) -> int:
     agent = repair(destination, image, verbose=False)
     agent.state.summary = "Scripted demo. Fixed integer division and verified in a fresh container."
     record = RunRecord(state=agent.state, base_commit=agent.context.base_commit, image=DEFAULT_IMAGE,
-                       image_id=image, verify_command=CMAKE_VERIFY, compare_ctest=True, model="scripted",
+                       image_id=image, verify_command=CMAKE_VERIFY, suite="CTest", model="scripted",
                        source_repository=agent.state.repository_path)
     record.capture(agent)
     print(f"Verified average.cpp in {agent.state.iteration} scripted turns. "

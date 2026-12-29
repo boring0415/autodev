@@ -6,12 +6,20 @@ import json
 import pytest
 
 from autodev.agent import Agent
+from autodev.cli import app
 from autodev.feedback import command_view
-from autodev.sandbox.docker_runner import _capture
+from autodev.providers.openai_compatible import OpenAICompatibleProvider
+from autodev.sandbox.docker_runner import DockerRunner, _capture
 from autodev.state import AgentState, CommandResult, Phase
 from autodev.tools.base import ToolResult
 from autodev.tools.registry import default_tools
-from autodev.verification import CMAKE_VERIFY, CTestInventory, ctest_problem
+from autodev.verification import (
+    CMAKE_VERIFY,
+    CTestInventory,
+    ctest_problem,
+    suite_problem,
+    suite_summary,
+)
 from autodev.workspace import ToolContext
 
 
@@ -86,6 +94,24 @@ def test_unparseable_results_are_not_proof_of_success():
     assert ctest_problem(run)
 
 
+@pytest.mark.parametrize("text", [
+    "1 skipped in 0.02s", "no tests ran in 0.01s", "2 xfailed in 0.1s", "OK",
+    "1 passed, 1 failed in 0.1s", "2 passed, 1 error in 0.1s",
+    "1 passed, 1 skipped in 0.01s", "1 passed, 1 deselected in 0.01s",
+])
+def test_pytest_requires_passing_tests_and_no_count_regression(text):
+    before = CommandResult(stdout="1 failed, 1 passed in 0.02s\n", exit_code=1)
+    assert suite_problem("pytest", CommandResult(exit_code=0, stdout=text), before)
+
+
+def test_pytest_summary_with_default_output_and_preexisting_skips():
+    before = CommandResult(stdout="1 failed, 1 passed, 1 skipped in 0.02s", exit_code=1)
+    fixed = "2 passed, 1 skipped, 2 warnings"
+    after = CommandResult(stdout=f"test.py ..s  [100%]\n===== {fixed} in 66.05s (0:01:06) =====\n", exit_code=0)
+    assert suite_summary("pytest", after.stdout) == fixed
+    assert not suite_problem("pytest", after, before)
+
+
 def test_ctest_capture_handles_split_unicode_lines_and_enforces_a_bound():
     case = "1/1 Test #1: 中文 ....   Passed   0.01 sec\n".encode()
     inventory = CTestInventory()
@@ -109,6 +135,8 @@ def test_ctest_capture_handles_split_unicode_lines_and_enforces_a_bound():
     ("core/math.spec.ts", "expect(42).toBe(42)"),
     ("suite.cpp", "TEST_F(MathFixture, positive) { EXPECT_EQ(42, result); }"),
     ("conftest.py", "def pytest_collection_modifyitems(): ..."),
+    ("pytest.toml", "[pytest]"),
+    ("pyproject.toml", "[tool.pytest.ini_options]\naddopts = '-q'\n"),
     ("CMakeLists.txt", "enable_testing()\nadd_test(NAME check COMMAND app)"),
 ])
 def test_existing_tests_cannot_be_replaced_or_emptied(tmp_path, path, content):
@@ -134,6 +162,17 @@ def test_additive_tests_are_allowed_but_skip_rules_are_not(tmp_path):
     with pytest.raises(ValueError, match="test"):
         context.edit("CMakeLists.txt", config + "set_tests_properties(old PROPERTIES DISABLED TRUE)\n")
     assert "NAME new" in cmake.read_text()
+
+
+def test_packaging_metadata_can_change_without_altering_pytest_settings(tmp_path):
+    original = "[project]\nname='example'\n[tool.pytest.ini_options]\naddopts='-q'\n"
+    (tmp_path / "pyproject.toml").write_text(original)
+    context = ToolContext(tmp_path)
+    context.read("pyproject.toml")
+    context.replace("pyproject.toml", "example", "renamed")
+    with pytest.raises(ValueError, match="pytest settings"):
+        context.replace("pyproject.toml", "-q", "-k example")
+    assert "renamed" in context.diff()
 
 
 def test_cmake_agent_compares_baseline_even_when_the_candidate_returns_zero(tmp_path):
@@ -166,3 +205,35 @@ def test_cmake_agent_compares_baseline_even_when_the_candidate_returns_zero(tmp_
     assert state.verification_runs == 1 and state.test_result.exit_code == 0
     assert "CTest" in state.verification_issue and "edge case" in state.summary
     assert views[0]["baseline"]["exit_code"] == 8
+
+
+def test_first_runnable_suite_survives_a_compile_failure_and_resume(make_repo, cli_home, monkeypatch, capsys):
+    repo = make_repo({"CMakeLists.txt": "enable_testing()", "src.cpp": "compile error"})
+    monkeypatch.chdir(repo)
+    monkeypatch.setenv("LLM_API_KEY", "local-dummy")
+    monkeypatch.setenv("LLM_BASE_URL", "http://127.0.0.1:1/v1")
+    monkeypatch.setenv("LLM_MODEL", "fixture")
+    monkeypatch.setattr("autodev.cli.check_image", lambda _: "local")
+    read = {"action": "tool", "tool": "read_file", "arguments": {"path": "src.cpp"}}
+    submit = {"action": "finish", "status": "success"}
+
+    def edit(value):
+        return {"action": "tool", "tool": "edit_file", "arguments": {"path": "src.cpp", "content": value}}
+
+    actions = iter([read, edit("compiles"), submit, read, edit("fewer tests"), submit,
+                    read, edit("fully fixed"), submit])
+    results = iter([CommandResult(exit_code=2, stderr="error: compile failed"),
+                    ctest(("old", "Passed"), ("edge", "Failed")),
+                    ctest(("old", "Passed")), ctest(("old", "Passed"), ("edge", "Passed"))])
+    monkeypatch.setattr(OpenAICompatibleProvider, "generate", lambda *args: json.dumps(next(actions)))
+    monkeypatch.setattr(DockerRunner, "run", lambda *a, **kw: next(results))
+    assert app(["run", "fix", "--max-iterations", "3", "--json"]) == 1
+    before = json.loads(capsys.readouterr().out)
+    assert before["baseline_exit_code"] == 2 and before["exit_code"] == 8
+    assert app(["resume", "--json"]) == 1
+    shortcut = json.loads(capsys.readouterr().out)
+    assert not shortcut["verified"] and "edge" in shortcut["verification_issue"]
+    assert shortcut["exit_code"] == 0
+    assert app(["resume", "--json"]) == 0
+    fixed = json.loads(capsys.readouterr().out)
+    assert fixed["verified"] and "0 tests failed out of 2" in fixed["test_summary"]

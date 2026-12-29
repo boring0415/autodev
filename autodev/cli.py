@@ -29,7 +29,7 @@ from .state import AgentState
 from .storage import home, private_directory, workspace_lock
 from .tools.registry import default_tools
 from .verification import CMAKE_VERIFY as CMAKE_VERIFY
-from .verification import ctest_problem
+from .verification import suite_problem
 
 
 def project_options(args: argparse.Namespace) -> dict:
@@ -70,7 +70,7 @@ def verify_only(args: argparse.Namespace) -> int:
     if "??" in changes(repo).values():
         raise ValueError("Untracked files cannot be included in verification. Use a clean checkout.")
     project = Settings.load().project(repo, **project_options(args))
-    command, compare = verification(repo, project)
+    command, suite = verification(repo, project)
     image = project.image or DEFAULT_IMAGE
     runner = DockerRunner(check_image(image))
     print(terminal_text(f"Verification in {image}: {command}"), flush=True)
@@ -79,7 +79,7 @@ def verify_only(args: argparse.Namespace) -> int:
     if result.timed_out or result.exit_code != 0:
         print("Verification timed out." if result.timed_out else f"Verification failed (exit {result.exit_code}).")
         return 1
-    if compare and (problem := ctest_problem(result)):
+    if suite and (problem := suite_problem(suite, result)):
         raise ValueError(problem)
     print("Verification passed (exit 0).")
     return 0
@@ -141,7 +141,7 @@ def run(args: argparse.Namespace) -> int:
             print(terminal_text(message), flush=True)
 
     with workspace_lock(repo, run_id), httpx.Client() as client:
-        check = (parent.verify_command, parent.compare_ctest) if parent else None
+        check = (parent.verify_command, parent.suite) if parent else None
         if not parent and not isolated:
             clean_repository(repo)
             check = verification(repo, project)
@@ -160,14 +160,14 @@ def run(args: argparse.Namespace) -> int:
                 raise
             progress(f"Isolated at HEAD from {source}. Uncommitted changes are not included.")
         assert check is not None
-        verify, compare_ctest = check
+        verify, suite = check
         state = AgentState(task=task, repository_path=str(repo), max_iterations=budget, run_id=run_id)
         record = RunRecord(state=state, base_commit="", image=image, image_id=image_id,
-                           verify_command=verify, compare_ctest=compare_ctest,
+                           verify_command=verify, suite=suite,
                            source_repository=str(source), model=provider.model,
                            usage=provider.usage, parent_id=parent.state.run_id if parent else None)
         agent = Agent(state, provider, default_tools(image=image_id), record.directory / "run.jsonl",
-                      ["sh", "-lc", verify], progress=progress, compare_ctest=record.compare_ctest,
+                      ["sh", "-lc", verify], progress=progress, suite=suite,
                       checkpoint=record.capture)
         record.base_commit = agent.context.base_commit
         if parent:
@@ -176,6 +176,7 @@ def run(args: argparse.Namespace) -> int:
             state.modified_files = agent.context.changed_files()
             if state.modified_files:
                 state.baseline_result = parent.state.baseline_result
+                state.first_suite_result = parent.state.first_suite_result
             previous = diagnosis(parent.state.test_result) if parent.state.test_result else ""
             agent.feedback = ("Continue the prior task. Read current files before editing. "
                               + display_text(parent.state.summary) + " " + previous)

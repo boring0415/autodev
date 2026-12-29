@@ -100,9 +100,9 @@ def test_project_choices_are_unambiguous_and_use_only_tracked_inputs(make_repo):
     with pytest.raises(ValueError, match="--cmake-dir"):
         verification(multi, Project())
     assert verification(multi, Project(cmake_dir="b"))[0].startswith("cmake -S b ")
-    assert verification(multi, Project(verify_command="custom")) == ("custom", False)
+    assert verification(multi, Project(verify_command="custom")) == ("custom", None)
     top = make_repo({"CMakeLists.txt": "", "sub/CMakeLists.txt": ""}, "top")
-    assert verification(top, Project()) == (CMAKE_VERIFY, True)
+    assert verification(top, Project()) == (CMAKE_VERIFY, "CTest")
 
 
 def test_cmake_dir_is_one_shell_argument(make_repo):
@@ -119,10 +119,27 @@ def test_pytest_requires_an_explicit_image_and_real_marker(make_repo):
     repo = make_repo({"pyproject.toml": "[tool.pytest.ini_options]\n", "tests/test_a.py": "pass"})
     with pytest.raises(ValueError, match="pytest"):
         verification(repo, Project())
-    assert verification(repo, Project(image="python-tests")) == ("python -m pytest -q", False)
+    assert verification(repo, Project(image="python-tests")) == ("python -m pytest --color=no", "pytest")
     unknown = make_repo({"pyproject.toml": "# [tool.pytest] is not configured\n"}, "unknown")
     with pytest.raises(ValueError, match="--verify-command"):
         verification(unknown, Project())
+
+
+def test_pytest_image_missing_tool_stops_before_model_call(make_repo, cli_home, monkeypatch, capsys):
+    repo = make_repo({"pytest.ini": "[pytest]\n"})
+    monkeypatch.chdir(repo)
+    monkeypatch.setenv("LLM_API_KEY", SECRET)
+    monkeypatch.setenv("LLM_MODEL", "test")
+    monkeypatch.setenv("LLM_BASE_URL", URL)
+    monkeypatch.setattr("autodev.cli.check_image", lambda image: "local")
+    monkeypatch.setattr(DockerRunner, "run", lambda *a, **kw: CommandResult(
+        exit_code=1, stderr="/usr/bin/python: No module named pytest\n"))
+    monkeypatch.setattr("autodev.providers.openai_compatible.OpenAICompatibleProvider.generate",
+                        lambda *args: pytest.fail("Should not request a model"))
+    assert app(["run", "fix", "--image", "python-base", "--json"]) == 1
+    record = json.loads(capsys.readouterr().out)
+    assert record["model_turns"] == 0 and record["phase"] == "VERIFY"
+    assert "Install pytest" in record["summary"]
 
 
 @pytest.mark.parametrize("failure", ["daemon", "image", "missing-cli"])

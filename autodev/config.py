@@ -1,7 +1,6 @@
 """Settings explicitly saved by the user, never loaded from the target repository."""
 
 import os
-import tomllib
 from collections.abc import Callable
 from pathlib import Path
 
@@ -10,11 +9,17 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 
 from .providers.openai_compatible import OpenAICompatibleProvider, chat_endpoint
 from .storage import atomic_write, home, private_directory, read_data
-from .verification import CMAKE_VERIFY, cmake_verify
+from .verification import (
+    CMAKE_VERIFY,
+    PYTEST_FILES,
+    Suite,
+    cmake_verify,
+    pytest_settings,
+)
 from .workspace import ToolContext
 
 DEFAULT_IMAGE = "autodev-cpp-sandbox:latest"
-PYTEST_VERIFY = "python -m pytest -q"
+PYTEST_VERIFY = "python -m pytest --color=no"
 
 
 class MissingModelSettings(ValueError):
@@ -106,32 +111,32 @@ class Settings(BaseModel):
         return OpenAICompatibleProvider(base, key, model, client, timeout=self.model_timeout, on_retry=on_retry)
 
 
-def verification(repo: Path, project: Project) -> tuple[str, bool]:
-    """Return the fixed command and whether to compare against a CTest baseline."""
+def verification(repo: Path, project: Project) -> tuple[str, Suite | None]:
+    """Return the fixed command and the automatically selected test framework, if any."""
     if project.verify_command:
-        return project.verify_command, False
+        return project.verify_command, None
     context = ToolContext(repo)
     if project.cmake_dir:
         path = Path(project.cmake_dir)
         name = (path / "CMakeLists.txt").as_posix()
         if name not in context.files(name):
             raise ValueError(f"No visible tracked CMakeLists.txt in --cmake-dir {path}.")
-        return cmake_verify(path.as_posix()), True
+        return cmake_verify(path.as_posix()), "CTest"
     if "CMakeLists.txt" in context.files("CMakeLists.txt"):
-        return CMAKE_VERIFY, True
+        return CMAKE_VERIFY, "CTest"
     files = set(context.files())
     if _pytest_project(context, files):
         if not project.image:
             raise ValueError("Detected pytest. Set a local image containing pytest and project dependencies "
                              "with autodev init --image IMAGE.")
-        return PYTEST_VERIFY, False
+        return PYTEST_VERIFY, "pytest"
     # Do not mistake a dependency, sample project or nested subdirectory for the application.
     ignored = {"vendor", "third_party", "deps", "_deps", "examples", "benchmarks", "tests"}
     candidates = {Path(name).parent for name in files if name.endswith("/CMakeLists.txt")
                   and not ignored.intersection(Path(name).parts)}
     roots = sorted(path for path in candidates if not candidates.intersection(path.parents))
     if len(roots) == 1:
-        return cmake_verify(roots[0].as_posix()), True
+        return cmake_verify(roots[0].as_posix()), "CTest"
     if roots:
         raise ValueError("Multiple CMake projects. Select one with --cmake-dir or autodev init --cmake-dir DIR: "
                          + ", ".join(str(path) for path in roots[:8]))
@@ -140,12 +145,11 @@ def verification(repo: Path, project: Project) -> tuple[str, bool]:
 
 
 def _pytest_project(context: ToolContext, files: set[str]) -> bool:
-    if files.intersection({"pytest.ini", ".pytest.ini", "pytest.toml", ".pytest.toml"}):
+    if files.intersection(PYTEST_FILES):
         return True
     if "pyproject.toml" not in files:
         return False
     try:
-        tool = tomllib.loads(context.read("pyproject.toml")).get("tool")
-    except (OSError, ValueError, RecursionError):
+        return isinstance(pytest_settings(context.read("pyproject.toml")), dict)
+    except (OSError, ValueError):
         return False
-    return isinstance(tool, dict) and "pytest" in tool

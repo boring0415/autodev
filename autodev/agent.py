@@ -13,7 +13,7 @@ from .logging import JsonlLogger, display_text
 from .providers import LLMProvider, ProviderError
 from .state import AgentState, CommandResult, Phase
 from .tools.base import Tool, ToolContext, ToolResult
-from .verification import CMAKE_VERIFY, ctest_problem, ctest_summary
+from .verification import CMAKE_VERIFY, Suite, suite_problem, suite_summary
 
 TOOL_INPUTS = {
     "list_files": {},
@@ -63,14 +63,14 @@ class Agent:
     def __init__(self, state: AgentState, provider: LLMProvider | None = None,
                  tools: dict[str, Tool] | None = None, log_path: Path | None = None,
                  verify_command: list[str] | None = None, *,
-                 progress: Callable[[str], None] | None = None, compare_ctest: bool = False,
+                 progress: Callable[[str], None] | None = None, suite: Suite | None = None,
                  checkpoint: Callable[["Agent"], None] | None = None):
         self.state = state
         self.provider = provider
         self.tools = tools or {}
         self.context = ToolContext(repository_root=Path(state.repository_path))
         self.verify_command = verify_command
-        self.compare_ctest = compare_ctest or bool(verify_command and verify_command[-1] == CMAKE_VERIFY)
+        self.suite: Suite | None = "CTest" if verify_command and verify_command[-1] == CMAKE_VERIFY else suite
         self.progress = progress
         self.checkpoint = checkpoint
         self.feedback = ""
@@ -96,7 +96,7 @@ class Agent:
                     self._call_tool("list_files", {})
                 if state.modified_files and "git_diff" in self.tools:
                     self._call_tool("git_diff", {})
-                if not self.compare_ctest or self._baseline():
+                if not self.suite or self._baseline():
                     self._run_turns(self.provider)
         except (OSError, ProviderError) as exc:
             self._fail(str(exc))
@@ -116,18 +116,21 @@ class Agent:
     def _baseline(self) -> bool:
         state = self.state
         if state.baseline_result is None:
-            self._event("baseline_start", "Building and running CTest before edits")
+            self._event("baseline_start", f"Running {self.suite} before edits")
             result = self._call_tool("run_command", {"command": self.verify_command, "timeout": 120})
             state.baseline_result = self._command_result(result)
             if not state.baseline_result:
-                self._fail(result.error or "Could not run the CMake baseline.", Phase.VERIFY)
+                self._fail(result.error or f"Could not run the {self.suite} baseline.", Phase.VERIFY)
                 return False
         baseline = state.baseline_result
         if baseline.timed_out or baseline.exit_code in (None, 125, 126, 127):
-            reason = "Baseline timed out." if baseline.timed_out else "Check Docker and the CMake toolchain."
+            reason = "Baseline timed out." if baseline.timed_out else f"Check Docker and the {self.suite} toolchain."
             self._fail(reason + " " + diagnosis(baseline), Phase.VERIFY)
             return False
-        summary = ctest_summary(baseline.stdout) or f"build/test exit {baseline.exit_code}"
+        if self.suite == "pytest" and baseline.exit_code == 1 and "No module named pytest" in baseline.stderr:
+            self._fail("Install pytest in the sandbox image, or select a different image with --image.", Phase.VERIFY)
+            return False
+        summary = suite_summary(self.suite, baseline.stdout) or f"build/test exit {baseline.exit_code}"
         self._event("baseline", "Before edits: " + summary, exit_code=baseline.exit_code)
         if baseline.exit_code and not self.feedback:
             self.feedback = "Diagnose this pre-existing failure: " + diagnosis(baseline)
@@ -273,13 +276,18 @@ class Agent:
         result = self._call_tool("run_command", {"command": self.verify_command, "timeout": 120})
         test = state.test_result = state.last_command_result = self._command_result(result)
         state.verification_passed = bool(result.ok and test and test.exit_code == 0 and not test.timed_out)
-        if state.verification_passed and test and self.compare_ctest:
-            state.verification_issue = ctest_problem(test, state.baseline_result)
-            state.verification_passed = not state.verification_issue
+        counts = suite_summary(self.suite, test.stdout) if test else ""
+        if self.suite and test:
+            reference = state.first_suite_result or state.baseline_result
+            if state.verification_passed:
+                state.verification_issue = suite_problem(self.suite, test, reference)
+                state.verification_passed = not state.verification_issue
+            elif counts and reference and not suite_summary(self.suite, reference.stdout):
+                state.first_suite_result = test
         outcome = f"exit {test.exit_code}" if test else "no result"
         if test and test.timed_out:
             outcome = "timed out"
-        elif test and self.compare_ctest and (counts := ctest_summary(test.stdout)):
+        elif counts:
             outcome += " · " + counts
         if state.verification_issue:
             state.tool_history[-1]["verification_issue"] = state.verification_issue
