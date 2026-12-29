@@ -9,12 +9,13 @@ from pathlib import Path
 import pytest
 
 from autodev.cli import app
+from autodev.logging import JsonlLogger
 from autodev.providers import ProviderError
 from autodev.providers.openai_compatible import OpenAICompatibleProvider
 from autodev.records import RunRecord, run_directories
 from autodev.sandbox.docker_runner import DockerRunner
 from autodev.state import CommandResult
-from autodev.storage import workspace_lock
+from autodev.storage import atomic_write, workspace_lock
 
 
 def tool(name, **args):
@@ -379,8 +380,6 @@ def test_changed_evidence_cannot_be_displayed_or_exported_as_the_original(projec
 
 
 def test_evidence_written_only_after_completed_checks(project, monkeypatch):
-    from autodev.storage import atomic_write
-
     _, cli, actions, _, checks = project
     writes = []
 
@@ -397,3 +396,60 @@ def test_evidence_written_only_after_completed_checks(project, monkeypatch):
     assert len(writes) == 2
     assert "exit 2" in writes[0] and "exit 0" not in writes[0]
     assert "exit 2" in writes[1] and "exit 0" in writes[1]
+
+
+@pytest.mark.parametrize("broken", ["run.jsonl", "final.diff", "summary.txt", "verification.txt", "run.json"])
+def test_report_write_failure_after_edit_never_claims_success(project, monkeypatch, broken):
+    repo, cli, actions, _, checks = project
+    actions.extend([READ, EDIT, FINISH])
+    checks.append(CommandResult(exit_code=0))
+    event = JsonlLogger.event
+
+    def fail_when_edited(path):
+        if path.name == broken and (repo / "source.txt").read_text() == "candidate\n":
+            raise OSError("out of space")
+
+    def write(path, text):
+        fail_when_edited(path)
+        atomic_write(path, text)
+
+    def log(self, **fields):
+        fail_when_edited(self.path)
+        event(self, **fields)
+
+    monkeypatch.setattr("autodev.records.atomic_write", write)
+    monkeypatch.setattr(JsonlLogger, "event", log)
+    output = cli("run", "fix", "--verify-command", "check", code=1)
+    assert "out of space" in output and "Task completed" not in output
+    assert (repo / "source.txt").read_text() == "candidate\n" and "+candidate" in output
+    directory, = run_directories()
+    record = RunRecord.read(directory)
+    if broken == "run.json":
+        assert "may be stale" in output and "autodev resume" not in output
+        assert record.status == "interrupted"
+        assert "differs" in cli("resume", code=1)
+    else:
+        assert record.status == "failed" and record.files.keys() == {"source.txt"}
+        assert broken not in record.evidence
+        if broken == "final.diff":
+            assert "differs" in cli("show", "--diff", code=1)
+        else:
+            assert "+candidate" in cli("show", "--diff")
+        if broken != "run.jsonl":
+            last = json.loads((directory / "run.jsonl").read_text().splitlines()[-1])
+            assert last["status"] == "failed" and not last["verified"]
+
+
+def test_json_distinguishes_stale_checkpoint_from_saved_failure(project, monkeypatch):
+    _, cli, actions, _, _ = project
+    actions.extend([READ, EDIT])
+
+    def refuse(path, text):
+        if path.name == "run.json":
+            raise OSError("read only")
+        atomic_write(path, text)
+
+    monkeypatch.setattr("autodev.records.atomic_write", refuse)
+    response = json.loads(cli("run", "fix", "--verify-command", "check", "--json", code=1))
+    assert not response["checkpoint_saved"] and not response["verified"]
+    assert response["model_turns"] == 0 and "may be stale" in response["summary"]

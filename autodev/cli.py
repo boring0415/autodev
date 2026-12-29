@@ -150,23 +150,31 @@ def verify_only(args: argparse.Namespace) -> int:
 
 
 def report(record: RunRecord, agent: Agent, as_json: bool) -> int:
+    stored = not agent.report_error or record.save_failed_checkpoint(agent)
+    if not stored:
+        record.state.summary += " The checkpoint may be stale. Review the working tree manually."
     if as_json:
-        print_json(record.details())
+        details = record.details()
+        if not stored:
+            details["checkpoint_saved"] = False
+        print_json(details)
     else:
         print("\n" + terminal_text(record.summary()))
         if record.state.test_result and not record.verified:
             print(terminal_text(diagnosis(record.state.test_result)))
         if diff := agent.context.diff():
             print("Final diff:\n" + terminal_text(diff[:6000].rstrip()))
-            if len(diff) > 6000:
+            if len(diff) > 6000 and stored and "final.diff" in record.evidence:
                 print("Full diff saved in final.diff.")
+        if not stored:
+            return 1
         print(terminal_text(f"Run record: {record.directory}"))
         short_id = record.state.run_id[:10]
         if record.verified:
             print(f"Review with autodev show {short_id} --diff")
         else:
             print(f"After reviewing the working tree, continue with autodev resume {short_id}")
-        if record.source_repository != record.state.repository_path and record.files:
+        if record.source_repository != record.state.repository_path and record.files and "final.diff" in record.evidence:
             print(f"Export the isolated changes with autodev show {short_id} --patch result.patch")
     return 0 if record.verified else 1
 

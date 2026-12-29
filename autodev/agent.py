@@ -5,6 +5,7 @@ import re
 import time
 import uuid
 from collections.abc import Callable
+from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
@@ -94,6 +95,7 @@ class Agent:
         self.progress = progress
         self.checkpoint = checkpoint
         self.feedback = ""
+        self.report_error = False
         self._actions: list[str] = []
         self._failed_candidates: dict[tuple[tuple[str, str, int], ...], str] = {}
         self._repeated_candidates = 0
@@ -133,6 +135,13 @@ class Agent:
                         failure_phase=state.failure_phase, status=state.final_status)
         except OSError as exc:
             self._fail(f"Could not record the outcome: {exc}")
+            self.report_error = True
+            # Correct a previously logged success if publishing the checkpoint failed.
+            if self.logger:
+                with suppress(OSError):
+                    self.logger.event(phase=state.current_phase.value, event="record_failure",
+                                      iteration=state.iteration, message=state.summary, verified=False,
+                                      status=state.final_status)
         return state
 
     def _baseline(self) -> bool:
@@ -408,8 +417,13 @@ class Agent:
         state = self.state
         message = display_text(message)
         if self.logger:
-            self.logger.event(phase=state.current_phase.value, event=event, iteration=state.iteration,
-                              message=message, **metadata)
+            try:
+                self.logger.event(phase=state.current_phase.value, event=event, iteration=state.iteration,
+                                  message=message, **metadata)
+            except OSError as exc:
+                # Stop the run, but let the final checkpoint proceed without the broken event log.
+                self.logger = None
+                raise OSError(f"Could not write the event log: {exc}") from exc
         if event not in {"tool_call", "run_end"}:
             state.activity = message
         # Save before slow requests, immediately after edits and on all outcome changes.

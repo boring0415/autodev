@@ -73,6 +73,22 @@ class RunRecord(BaseModel):
             self._save_evidence("verification.txt", redact(log))
         if self.status != "running":
             atomic_write(self.directory / "summary.txt", self.summary() + "\n")
+        self._write_checkpoint()
+
+    def save_failed_checkpoint(self, agent: Agent) -> bool:
+        """If an artifact could not be written, preserve the exact edit set for safe recovery."""
+        self.files = agent.context.checkpoint()
+        current = {"final.diff": agent.context.diff(), "verification.txt": redact(_verification_log(self.state))}
+        for name, text in current.items():
+            if hashlib.sha256(text.encode("utf-8")).hexdigest() != self.evidence.get(name):
+                self.evidence.pop(name, None)
+        try:
+            self._write_checkpoint()
+        except OSError:
+            return False
+        return True
+
+    def _write_checkpoint(self) -> None:
         data = self.model_dump(mode="json", exclude={"state": {"tool_history", "last_command_result"}})
         # Preserve file hashes and paths exactly. Prompts and full read results are never saved.
         state = data["state"]
@@ -185,6 +201,8 @@ class RunRecord(BaseModel):
 
 
 def _verification_log(state: AgentState, independent: CommandResult | None = None) -> str:
+    if not (state.baseline_result or state.verification_runs or independent):
+        return ""
     lines = []
     if baseline := state.baseline_result:
         lines.extend([f"Baseline: exit {baseline.exit_code}, timed out: {baseline.timed_out}",
