@@ -15,6 +15,7 @@ _DIAGNOSTIC = re.compile(
 )
 _PRIMARY = re.compile(
     r"\berror:|cmake error\b|undefined reference|\b\w+Error:|no tests were found"
+    r"|multiple definition of|duplicate symbol|cannot find -l|note: candidates? (?:is|are)\b"
     r"|expected.{0,160}\b(?:got|actual)\b|assertion.{0,160}\bfailed\b", re.I,
 )
 
@@ -22,10 +23,24 @@ _PRIMARY = re.compile(
 def primary_diagnostics(output: str) -> list[str]:
     # Most streamed chunks are build progress. Avoid a regex match per line there.
     lower = output.lower()
-    if not any(word in lower for word in ("error:", "cmake error", "undefined reference",
+    if not any(word in lower for word in ("error:", "cmake error", "undefined reference", "multiple definition",
+                                         "duplicate symbol", "cannot find -l", "note: candidate",
                                          "no tests", "got", "actual", "assertion")):
         return []
-    return [line.strip() for line in output.splitlines() if _PRIMARY.search(line)]
+    found = []
+    details = 0
+    for line in output.splitlines():
+        if _PRIMARY.search(line):
+            found.append(line.strip())
+            # CMake prints the failing command first, then an indented reason and sometimes a path.
+            details = 2 if line.lstrip().lower().startswith("cmake error") else 0
+        elif details and line.strip():
+            if line[0].isspace():
+                found.append(line.rstrip())
+                details -= 1
+            else:
+                details = 0
+    return found
 
 
 def shorten(text: str, limit: int) -> str:

@@ -54,6 +54,32 @@ def test_small_output_unchanged_and_many_errors_bounded():
     assert output.count("error:") == 4 and len(output.encode()) < 33000
 
 
+@pytest.mark.parametrize(("cause", "expected"), [
+    ("b.cpp:1: multiple definition of 'fee()'; a.cpp:1: first defined here", "b.cpp:1"),
+    ("/usr/bin/ld: cannot find -lprice: No such file or directory", "-lprice"),
+    ("ld: duplicate symbol '_fee' in libprice.a", "_fee"),
+    ("price.cpp:3: error: no declaration matches 'long Price::fee()'\n"
+     "price.hpp:9:6: note: candidate is: 'int Price::fee()'", "price.hpp:9:6"),
+])
+def test_first_link_or_declaration_error_reaches_the_model(cause, expected):
+    noise = "deprecated setting\n" * 1500
+    message = cause + "\ncollect2: error: ld returned 1 exit status\n"
+    problem = CommandResult(exit_code=1, stderr=_capture(io.BytesIO((noise + message + noise).encode())))
+    assert expected in diagnosis(problem)
+    assert expected in command_view(problem)["diagnostic"]
+
+
+def test_cmake_missing_file_across_log_chunks():
+    header = b"CMake Error at CMakeLists.txt:5 (add_library):\n  Cannot find source file:\n"
+    # The actual path can be two lines below the header, in a different read.
+    before = (b"progress\n" * 2000).ljust(32768 - len(header) - 1) + b"\n"
+    data = before + header + b"\n    src/cost.cpp\n\n" + b"more progress\n" * 2000
+    problem = CommandResult(exit_code=1, stderr=_capture(io.BytesIO(data)))
+    reason = diagnosis(problem)
+    assert "CMakeLists.txt:5" in reason and "Cannot find source file" in reason and "src/cost.cpp" in reason
+    assert "progress" not in reason and "src/cost.cpp" in command_view(problem)["diagnostic"]
+
+
 def test_container_creation_preserves_the_isolation_flags(tmp_path, monkeypatch):
     monkeypatch.setattr(shutil, "which", lambda _: "docker")
     commands = []

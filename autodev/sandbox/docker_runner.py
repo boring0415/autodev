@@ -78,8 +78,10 @@ def _capture(stream: IO[bytes], inventory: SuiteInventory | None = None) -> str:
         if inventory:
             inventory.feed(chunk)
         if len(notes) < 4:
-            complete, _, pending = (pending + chunk).rpartition(b"\n")
-            pending = pending[-2048:]
+            window = pending + chunk
+            complete = window.rpartition(b"\n")[0]
+            # Keep the start of multi-line CMake errors across reads. Duplicate notes are ignored.
+            pending = b"\n".join(window[-2048:].rsplit(b"\n", 4)[-4:])
             for line in primary_diagnostics(complete.decode("utf-8", errors="replace")):
                 snippet = line.encode("utf-8")[:512]
                 if snippet not in notes:
