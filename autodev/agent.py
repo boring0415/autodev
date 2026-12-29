@@ -63,7 +63,8 @@ class Agent:
     def __init__(self, state: AgentState, provider: LLMProvider | None = None,
                  tools: dict[str, Tool] | None = None, log_path: Path | None = None,
                  verify_command: list[str] | None = None, *,
-                 progress: Callable[[str], None] | None = None, compare_ctest: bool = False):
+                 progress: Callable[[str], None] | None = None, compare_ctest: bool = False,
+                 checkpoint: Callable[["Agent"], None] | None = None):
         self.state = state
         self.provider = provider
         self.tools = tools or {}
@@ -71,6 +72,7 @@ class Agent:
         self.verify_command = verify_command
         self.compare_ctest = compare_ctest or bool(verify_command and verify_command[-1] == CMAKE_VERIFY)
         self.progress = progress
+        self.checkpoint = checkpoint
         self.feedback = ""
         self._actions: list[str] = []
         state.run_id = state.run_id or str(uuid.uuid4())
@@ -92,12 +94,15 @@ class Agent:
             else:
                 if "list_files" in self.tools:
                     self._call_tool("list_files", {})
+                if state.modified_files and "git_diff" in self.tools:
+                    self._call_tool("git_diff", {})
                 if not self.compare_ctest or self._baseline():
                     self._run_turns(self.provider)
         except (OSError, ProviderError) as exc:
             self._fail(str(exc))
         except KeyboardInterrupt:
             self._fail("Interrupted by user.")
+            state.final_status = "interrupted"
         finally:
             state.finished_at = time.time()
             state.duration_seconds = round(time.monotonic() - started, 4)
@@ -124,7 +129,7 @@ class Agent:
             return False
         summary = ctest_summary(baseline.stdout) or f"build/test exit {baseline.exit_code}"
         self._event("baseline", "Before edits: " + summary, exit_code=baseline.exit_code)
-        if baseline.exit_code:
+        if baseline.exit_code and not self.feedback:
             self.feedback = "Diagnose this pre-existing failure: " + diagnosis(baseline)
         return True
 
@@ -305,6 +310,9 @@ class Agent:
         if self.logger:
             self.logger.event(phase=state.current_phase.value, event=event, iteration=state.iteration,
                               message=message, **metadata)
+        if self.checkpoint and event in {"run_start", "llm_call", "tool_call", "plan", "baseline",
+                                         "verification", "run_end"}:
+            self.checkpoint(self)
         if self.progress and event not in ("llm_call", "run_end") and not (
             event == "tool_call" and metadata.get("ok")
         ):

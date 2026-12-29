@@ -1,0 +1,184 @@
+"""Private, resumable run records. Each continuation keeps its parent's evidence intact."""
+
+import json
+import re
+from pathlib import Path
+
+from pydantic import BaseModel, Field
+
+from .agent import Agent
+from .logging import display_text, redact
+from .providers.openai_compatible import Usage
+from .state import AgentState, FileChange, Phase
+from .storage import atomic_write, home, read_data, run_active
+from .verification import ctest_summary
+
+
+class RunRecord(BaseModel):
+    state: AgentState
+    base_commit: str
+    image: str
+    image_id: str
+    verify_command: str
+    compare_ctest: bool
+    model: str
+    source_repository: str
+    parent_id: str | None = None
+    files: dict[str, FileChange] = Field(default_factory=dict)
+    usage: Usage = Field(default_factory=Usage)
+
+    @property
+    def directory(self) -> Path:
+        return home() / "runs" / self.state.run_id
+
+    @property
+    def status(self) -> str:
+        return "running" if self.state.final_status == "pending" else self.state.final_status
+
+    @property
+    def verified(self) -> bool:
+        return self.state.current_phase == Phase.FINISH and self.state.verification_passed
+
+    def capture(self, agent: Agent) -> None:
+        """Write complete snapshots. An interrupted write must not corrupt a prior checkpoint."""
+        files = agent.context.checkpoint()
+        if files != self.files or not (self.directory / "final.diff").exists():
+            atomic_write(self.directory / "final.diff", agent.context.diff())
+            self.files = files
+        data = self.model_dump(mode="json", exclude={"state": {"tool_history", "last_command_result"}})
+        # Preserve file hashes and paths exactly. Prompts and full read results are never saved.
+        state = data["state"]
+        state["plan"] = [redact(item) for item in state["plan"]]
+        state["task"] = redact(state["task"])
+        for key in ("baseline_result", "test_result"):
+            if command := state[key]:
+                for field in ("stdout", "stderr"):
+                    command[field] = redact(command[field])
+        atomic_write(self.directory / "run.json", json.dumps(data, ensure_ascii=False) + "\n")
+        if self.state.baseline_result or self.state.verification_runs:
+            atomic_write(self.directory / "verification.txt", redact(_verification_log(self.state)))
+        if self.status != "running":
+            atomic_write(self.directory / "summary.txt", self.summary() + "\n")
+
+    @classmethod
+    def read(cls, directory: Path) -> "RunRecord":
+        try:
+            record = cls.model_validate_json(read_data(directory / "run.json"))
+        except ValueError as exc:
+            raise ValueError(f"Missing or invalid checkpoint for {directory.name}. Review its files manually.") from exc
+        if (record.state.run_id != directory.name or not Path(record.state.repository_path).is_absolute()
+                or set(record.files) != set(record.state.modified_files)):
+            raise ValueError(f"Inconsistent checkpoint for {directory.name}.")
+        if record.status == "running" and not run_active(Path(record.state.repository_path), directory.name):
+            record.state.final_status = "interrupted"
+            record.state.summary = "Run stopped before its final report. Review the saved edits before resuming."
+        return record
+
+    def details(self) -> dict:
+        state = self.state
+        return {
+            "id": state.run_id, "parent_id": self.parent_id, "status": self.status,
+            "phase": (state.failure_phase or state.current_phase).value,
+            "task": redact(state.task), "repository": state.repository_path,
+            "source_repository": self.source_repository, "base_commit": self.base_commit,
+            "model": self.model, "model_turns": state.llm_calls, "max_iterations": state.max_iterations,
+            "usage": vars(self.usage), "started_at": state.started_at, "duration_seconds": state.duration_seconds,
+            "plan": state.plan, "modified_files": state.modified_files,
+            "verification_runs": state.verification_runs, "verified": self.verified,
+            "exit_code": state.test_result.exit_code if state.test_result else None,
+            "timed_out": state.test_result.timed_out if state.test_result else None,
+            "verification_issue": state.verification_issue, "verify_command": self.verify_command,
+            "image": self.image, "image_id": self.image_id, "summary": state.summary,
+            "directory": str(self.directory),
+        }
+
+    def summary(self) -> str:
+        state = self.state
+        phase = state.failure_phase or state.current_phase
+        test = state.test_result
+        verification = "no result for the current edits"
+        if test:
+            verification = "timed out" if test.timed_out else f"exit {test.exit_code}"
+        if state.verification_issue:
+            verification += " rejected: " + state.verification_issue
+        if self.status == "running":
+            status = f"Task in progress during {phase.value}"
+        else:
+            status = "Task completed" if self.verified else f"Task failed during {phase.value}"
+        lines = [f"Run {state.run_id}", f"Task: {display_text(state.task)}", f"Repository: {state.repository_path}",
+                 f"Verification command: {self.verify_command}"]
+        if self.parent_id:
+            lines.append(f"Continued from: {self.parent_id}")
+        lines.append(status)
+        if state.summary:
+            lines.append(f"{'Model summary' if self.verified else 'Reason'}: {display_text(state.summary)}")
+        usage = self.usage
+        turns = f"Model turns: {state.llm_calls}/{state.max_iterations}"
+        if usage.requests:
+            turns += f" · {usage.requests} HTTP requests ({usage.retries} retries)"
+        if usage.reported_calls:
+            turns += f" · {usage.total_tokens} tokens reported for {usage.reported_calls} turns"
+        if state.duration_seconds is not None:
+            turns += f" · {state.duration_seconds:.1f}s"
+        lines.append(turns)
+        if baseline := state.baseline_result:
+            lines.append("Before edits: " + (ctest_summary(baseline.stdout) or f"exit {baseline.exit_code}"))
+        lines.append(f"Verification: {verification} ({state.verification_runs} system runs)")
+        if test and (counts := ctest_summary(test.stdout)):
+            lines.append("CTest: " + counts)
+        paths = state.modified_files
+        lines.append(f"Files modified ({len(paths)}): {', '.join(paths) or '(none)'}")
+        if not self.verified and paths:
+            lines.append("Unfinished changes remain in the working tree for review.")
+        return redact("\n".join(lines))
+
+
+def _verification_log(state: AgentState) -> str:
+    lines = []
+    if baseline := state.baseline_result:
+        lines.extend([f"Baseline: exit {baseline.exit_code}, timed out: {baseline.timed_out}",
+                      baseline.stdout, baseline.stderr])
+    checks = (call for call in state.tool_history if call["phase"] == Phase.VERIFY)
+    for number, call in enumerate(checks, 1):
+        result = call["result"]
+        command = result["output"] or {}
+        lines.extend([f"Verification {number}: exit {command.get('exit_code')}, "
+                      f"timed out: {command.get('timed_out', False)}",
+                      command.get("stdout", ""), command.get("stderr") or result["error"] or ""])
+        if issue := call.get("verification_issue"):
+            lines.append("Rejected: " + issue)
+    return "\n".join(lines) + "\n"
+
+
+def run_directories() -> list[Path]:
+    root = home() / "runs"
+    if root.is_symlink() or root.is_junction():
+        raise ValueError("Refusing a linked run directory.")
+    if not root.exists():
+        return []
+    runs = [path for path in root.iterdir() if re.fullmatch(r"[0-9a-f]{32}", path.name)
+            and not path.is_symlink() and not path.is_junction() and path.is_dir()]
+    return sorted(runs, key=lambda path: path.stat().st_mtime_ns, reverse=True)
+
+
+def select_run(prefix: str | None, *, repo: Path | None = None) -> Path:
+    candidates = run_directories()
+    if prefix:
+        if not re.fullmatch(r"[0-9a-fA-F]{4,32}", prefix):
+            raise ValueError("Use at least four hexadecimal characters from an ID in 'autodev history'.")
+        matches = [path for path in candidates if path.name.startswith(prefix.lower())]
+        if len(matches) > 1:
+            raise ValueError("Ambiguous run ID. Use a longer prefix from 'autodev history'.")
+        if matches:
+            return matches[0]
+    elif repo is not None:
+        for path in candidates:
+            try:
+                record = RunRecord.read(path)
+            except (OSError, ValueError):
+                continue
+            if str(repo) in (record.source_repository, record.state.repository_path):
+                return path
+    elif candidates:
+        return candidates[0]
+    raise ValueError("No matching run. Check 'autodev history' for available IDs.")

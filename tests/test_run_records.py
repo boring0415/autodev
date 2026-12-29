@@ -1,0 +1,195 @@
+"""CLI record lifecycle using a real Git repository and deterministic in-process transports."""
+
+import json
+import os
+import stat
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from autodev.cli import app
+from autodev.providers import ProviderError
+from autodev.providers.openai_compatible import OpenAICompatibleProvider
+from autodev.records import RunRecord, run_directories
+from autodev.sandbox.docker_runner import DockerRunner
+from autodev.state import CommandResult
+from autodev.storage import workspace_lock
+
+
+def tool(name, **args):
+    return {"action": "tool", "tool": name, "arguments": args}
+
+
+READ = tool("read_file", path="source.txt")
+EDIT = tool("replace_text", path="source.txt", old="original", new="candidate")
+FINISH = {"action": "finish", "status": "success", "summary": "ready"}
+KEY = "pretend-key-not-real"
+
+
+@pytest.fixture
+def project(tmp_path, monkeypatch, capsys):
+    repo = tmp_path / "示例 repo"
+    repo.mkdir()
+    (repo / "source.txt").write_text("original\n")
+    for args in (["init", "-q"], ["add", "."], ["-c", "user.name=Test", "-c", "user.email=test@localhost",
+                                              "commit", "-qm", "initial"]):
+        subprocess.run(["git", *args], cwd=repo, check=True)
+    monkeypatch.chdir(repo)
+    for key in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(key, str(tmp_path))
+    monkeypatch.setenv("LLM_API_KEY", KEY)
+    monkeypatch.setenv("LLM_BASE_URL", "http://127.0.0.1:1/v1")
+    monkeypatch.setenv("LLM_MODEL", "mock")
+    monkeypatch.setattr("autodev.cli.check_image", lambda _: "sha256:1234")
+    actions, views, checks = [], [], []
+
+    def generate(self, messages):
+        views.append(json.loads(messages[-1]["content"]))
+        self.usage.requests += 1
+        item = actions.pop(0)
+        if isinstance(item, BaseException):
+            raise item
+        return json.dumps(item)
+
+    def verify(self, command, **kwargs):
+        assert self.image == "sha256:1234"
+        assert command == ["sh", "-lc", "check"]
+        return checks.pop(0)
+
+    monkeypatch.setattr(OpenAICompatibleProvider, "generate", generate)
+    monkeypatch.setattr(DockerRunner, "run", verify)
+
+    def cli(*args, code=0):
+        rc = app(list(args))
+        captured = capsys.readouterr()
+        assert rc == code, captured
+        assert KEY not in captured.out + captured.err
+        return captured.out + captured.err
+
+    return repo, cli, actions, views, checks
+
+
+def test_failed_run_review_and_cumulative_resume(project, tmp_path):
+    repo, cli, actions, views, checks = project
+    actions.extend([{"action": "plan", "items": ["Fix source and add text"]}, READ, EDIT,
+                    tool("edit_file", path="new file.txt", content="new\n"), FINISH])
+    checks.append(CommandResult(exit_code=5, stderr="error: unexpected value"))
+    failed = json.loads(cli("run", "修复值", "--max-iterations", "5", "--verify-command", "check", "--json", code=1))
+    assert failed["phase"] == "VERIFY" and failed["status"] == "failed"
+    assert failed["modified_files"] == ["source.txt", "new file.txt"]
+    assert failed["usage"]["requests"] == 5 and failed["exit_code"] == 5
+    directory = Path(failed["directory"])
+    assert directory.name == failed["id"]
+    if os.name != "nt":
+        assert stat.S_IMODE(directory.stat().st_mode) == 0o700
+        assert stat.S_IMODE((directory / "run.json").stat().st_mode) == 0o600
+    events = [json.loads(row) for row in (directory / "run.jsonl").read_text().splitlines()]
+    assert {event["run_id"] for event in events} == {failed["id"]}
+    assert events[-1]["status"] == "failed"
+    for entry in directory.iterdir():
+        assert KEY.encode() not in entry.read_bytes()
+    before = {entry.name: entry.read_bytes() for entry in directory.iterdir()}
+    prefix = failed["id"][:8]
+    assert "error: unexpected value" in cli("show", prefix, "--verification")
+    assert "candidate" in cli("show", "--diff")
+    assert "5/5" in cli("show", prefix)
+    assert json.loads(cli("show", "--json")) == failed
+    assert "修复值" in cli("history")
+    assert json.loads(cli("history", "--json"))[0]["id"] == failed["id"]
+    assert json.loads(cli("history", "--repo", str(tmp_path), "--json")) == []
+
+    actions.extend([tool("edit_file", path="source.txt", content="unseen"), READ,
+                    tool("replace_text", path="source.txt", old="candidate", new="verified"), FINISH])
+    checks.append(CommandResult(exit_code=0, stdout="all passed"))
+    success = json.loads(cli("resume", "--max-iterations", "4", "--json"))
+    assert success["parent_id"] == failed["id"] and success["id"] != failed["id"]
+    assert success["verified"] and success["model_turns"] == 4
+    assert views[5]["plan"] == ["Fix source and add text"]
+    assert views[5]["tool_history"][-1]["tool"] == "git_diff" and "unexpected value" in views[5]["feedback"]
+    assert "read" in views[6]["feedback"] and not checks and not actions
+    assert before == {entry.name: entry.read_bytes() for entry in directory.iterdir()}
+    assert (repo / "source.txt").read_text() == "verified\n"
+    assert len(json.loads(cli("history", "--json"))) == 2
+    patch = tmp_path / "导出 patch.diff"
+    assert "saved" in cli("show", "--patch", str(patch))
+    assert b"-original" in patch.read_bytes() and b"+verified" in patch.read_bytes()
+    assert b"+new" in patch.read_bytes() and b"candidate" not in patch.read_bytes()
+    subprocess.run(["git", "apply", "--reverse", "--check", str(patch)], cwd=repo, check=True)
+    saved = patch.read_bytes()
+    assert "already exists" in cli("show", prefix, "--patch", str(patch), code=1)
+    assert saved == patch.read_bytes()
+    assert "already verified" in cli("resume", code=1)
+
+
+@pytest.mark.parametrize("interruption", [KeyboardInterrupt(), ProviderError("offline")])
+def test_interrupt_and_user_edit_are_preserved(project, interruption):
+    repo, cli, actions, _, _ = project
+    actions.extend([READ, EDIT, interruption])
+    cli("run", "--repo", str(repo), "--task", "change", "--verify-command", "check", code=1)
+    record = RunRecord.read(run_directories()[0])
+    assert record.status == ("interrupted" if isinstance(interruption, KeyboardInterrupt) else "failed")
+    assert record.files.keys() == {"source.txt"}
+    assert "candidate" in cli("show", "--diff")
+    (repo / "source.txt").write_text("user's changes\n")
+    assert "preserved" in cli("resume", record.state.run_id[:6], code=1)
+    assert len(run_directories()) == 1
+    assert (repo / "source.txt").read_text() == "user's changes\n"
+
+
+def test_workspace_lock_blocks_concurrent_runs(project):
+    repo, cli, *_ = project
+    with workspace_lock(repo):
+        assert "active" in cli("run", "task", "--verify-command", "check", code=1)
+    assert not run_directories()
+
+
+def test_failed_run_without_edits_can_continue_after_provider_recovery(project, monkeypatch):
+    repo, cli, actions, _, checks = project
+    actions.append(ProviderError("temporary failure"))
+    cli("run", "fix", "--verify-command", "check", code=1)
+    assert "No changes" in cli("show", "--diff")
+    assert "no changes" in cli("show", "--patch", "empty.diff", code=1)
+    assert not (repo / "empty.diff").exists()
+    first, = run_directories()
+    monkeypatch.chdir(repo.parent)
+    actions.extend([READ, EDIT, FINISH])
+    checks.append(CommandResult(exit_code=0))
+    assert "Task completed" in cli("resume", first.name[:8])
+    assert (repo / "source.txt").read_text() == "candidate\n"
+
+
+def test_read_only_commands_tolerate_old_or_corrupt_runs(project, tmp_path):
+    _, cli, *_ = project
+    assert "No runs" in cli("history")
+    legacy = tmp_path / ".autodev" / "runs" / ("aaaa" + "0" * 28)
+    legacy.mkdir(parents=True)
+    (legacy / "summary.txt").write_text("old summary\x1b[31m")
+    (legacy / "final.diff").write_bytes(b"line\r\n")
+    corrupt = legacy.with_name("aaaa" + "1" * 28)
+    corrupt.mkdir()
+    (corrupt / "run.json").write_text('{"private":"' + KEY + '"}')
+    assert "legacy" in cli("history") and "unreadable" in cli("history")
+    assert "Ambiguous" in cli("show", "aaaa", code=1)
+    assert "old summary" in cli("show", "aaaa0") and "\x1b" not in cli("show", "aaaa0")
+    assert "invalid checkpoint" in cli("show", "aaaa1", code=1)
+    assert "invalid checkpoint" in cli("resume", "aaaa0", code=1)
+    assert "hexadecimal" in cli("show", "../../", code=1)
+    patch = tmp_path / "output.patch"
+    cli("show", "aaaa0", "--patch", str(patch))
+    assert patch.read_bytes() == b"line\r\n"
+
+
+def test_read_only_commands_refuse_linked_evidence(project, tmp_path):
+    _, cli, *_ = project
+    record = tmp_path / ".autodev" / "runs" / ("b" * 32)
+    record.mkdir(parents=True)
+    secret = tmp_path / "private"
+    secret.write_text("private data")
+    try:
+        (record / "final.diff").symlink_to(secret)
+        (record / "summary.txt").symlink_to(secret)
+    except OSError:
+        pytest.skip("symlinks unavailable")
+    assert "unsafe" in cli("show", "--diff", code=1)
+    assert "unsafe" in cli("show", code=1)
