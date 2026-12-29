@@ -289,6 +289,17 @@ class _Parser(argparse.ArgumentParser):
         raise _UsageError(f"{message} Try '{self.prog} --help'.")
 
 
+def _nonempty(value: str) -> str:
+    # An unset shell variable must never select the current project or latest task.
+    if not value:
+        raise argparse.ArgumentTypeError("provide a non-empty value or omit the argument")
+    return value
+
+
+def _path_arg(value: str) -> Path:
+    return Path(_nonempty(value))
+
+
 def _parse(argv: list[str]) -> argparse.Namespace | None:
     # POSIX may expose undecodable bytes as surrogates. Reject them before
     # a worktree is created for a task that cannot be saved or sent as JSON.
@@ -308,10 +319,11 @@ def _parse(argv: list[str]) -> argparse.Namespace | None:
     commands.add_parser("version", help="Show installed version")
     example = commands.add_parser("demo", help="Run a scripted C++ repair with real Docker checks, no API key")
     example.add_argument("--build", action="store_true", help="Build the bundled C++ sandbox image first")
-    example.add_argument("--prepare", type=Path, metavar="DIR", help="Only create and check a failing fixture in a new directory")
+    example.add_argument("--prepare", type=_path_arg, metavar="DIR",
+                         help="Only create and check a failing fixture in a new directory")
     health = commands.add_parser("doctor", help="Check Git, Docker, image and model settings")
     health.add_argument("--image", help="Check a specific local sandbox image")
-    health.add_argument("--repo", type=Path, help="Also check a Git project and its verification settings")
+    health.add_argument("--repo", type=_path_arg, help="Also check a Git project and its verification settings")
     health.add_argument("--require-model", action="store_true", help="Fail if model settings are missing")
     init = commands.add_parser("init", help="Show setup guidance or save model and project defaults")
     init.add_argument("--base-url", help="Global OpenAI-compatible endpoint (no credentials)")
@@ -320,13 +332,14 @@ def _parse(argv: list[str]) -> argparse.Namespace | None:
     init.add_argument("--reset-project", action="store_true",
                       help="Clear this project's defaults before saving any new options")
     verify = commands.add_parser("verify", help="Run the project's checks in Docker without calling a model")
-    verify.add_argument("--run", metavar="ID", help="Recheck a saved task and its new files with the original image")
+    verify.add_argument("--run", metavar="ID", type=_nonempty,
+                        help="Recheck a saved task and its new files with the original image")
     task = commands.add_parser("run", help="Run one verified editing task")
     request = task.add_mutually_exclusive_group()
     request.add_argument("request", nargs="?", metavar="TASK", help="Natural-language development task")
     request.add_argument("--task", help="Alternative to the positional task")
     for command in (init, task, verify):
-        command.add_argument("--repo", type=Path, help="Git working tree root (default: current project)")
+        command.add_argument("--repo", type=_path_arg, help="Git working tree root (default: current project)")
         command.add_argument("--image", help="Local Docker image with the project toolchain")
         check = command.add_mutually_exclusive_group()
         check.add_argument("--verify-command", help="Shell command inside the sandbox")
@@ -337,17 +350,19 @@ def _parse(argv: list[str]) -> argparse.Namespace | None:
     task.add_argument("--worktree", action="store_true", help="Edit a detached copy of HEAD, leaving local changes out")
     recent = commands.add_parser("history", help="List recent runs across projects")
     recent.add_argument("--limit", type=int, default=10, help="Number of recent runs (default 10)")
-    recent.add_argument("--repo", type=Path, help="Filter by project (use . from any subdirectory)")
+    recent.add_argument("--repo", type=_path_arg, help="Filter by project (use . from any subdirectory)")
     recent.add_argument("--json", action="store_true", help="Print a JSON array of runs")
     inspect = commands.add_parser("show", help="Review the latest run or a unique ID prefix")
-    inspect.add_argument("id", nargs="?", help="Unique ID prefix, 4 or more characters (default: latest overall)")
+    inspect.add_argument("id", nargs="?", type=_nonempty,
+                         help="Unique ID prefix, 4 or more characters (default: latest overall)")
     evidence = inspect.add_mutually_exclusive_group()
     evidence.add_argument("--diff", action="store_true", help="Display the changes")
     evidence.add_argument("--verification", action="store_true", help="Display recorded verification output")
-    evidence.add_argument("--patch", type=Path, metavar="FILE", help="Export the exact patch to a new file")
+    evidence.add_argument("--patch", type=_path_arg, metavar="FILE", help="Export the exact patch to a new file")
     evidence.add_argument("--json", action="store_true", help="Print task details and verification status as JSON")
     resume = commands.add_parser("resume", help="Continue a failed or interrupted run after checking the working tree")
-    resume.add_argument("id", nargs="?", help="Unique run ID prefix (default: latest in this project)")
+    resume.add_argument("id", nargs="?", type=_nonempty,
+                         help="Unique run ID prefix (default: latest in this project)")
     resume.add_argument("--max-iterations", type=int, help="Fresh model turn budget")
     resume.add_argument("--json", action="store_true", help="Print only the machine-readable result")
     if not argv:

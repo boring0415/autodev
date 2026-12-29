@@ -74,6 +74,17 @@ def test_invalid_text_cannot_start_a_run_or_create_a_worktree(make_repo, cli_hom
 
 
 @pytest.mark.parametrize("args", [
+    ["show", ""], ["resume", ""], ["verify", "--run="],
+    ["run", "fix", "--repo", ""], ["run", "fix", "--repo="], ["init", "--repo", "", "--reset-project"],
+])
+def test_empty_shell_variables_do_not_select_a_project_or_task(args, make_repo, cli_home, monkeypatch, capsys):
+    monkeypatch.chdir(make_repo({"source.cpp": ""}))
+    assert app(args) == 2
+    assert "non-empty" in capsys.readouterr().err
+    assert not (cli_home / ".autodev").exists()
+
+
+@pytest.mark.parametrize("args", [
     ["--api-key", "fake-key-on-cli"], ["--api-key=fake-key-on-cli"], ["--secret", "fake-key-on-cli"],
 ])
 def test_usage_error_does_not_echo_secrets_passed_as_options(cli_home, capsys, args):
