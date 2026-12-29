@@ -256,6 +256,19 @@ def test_dirty_worktree_isolation_and_continuation_use_only_head(project, tmp_pa
     assert "-original\n+done" in cli("show", "--diff")
 
 
+def test_suggested_patch_export_keeps_the_callers_tree_clean(project, tmp_path):
+    repo, cli, actions, _, checks = project
+    actions.extend([READ, EDIT, FINISH])
+    checks.append(CommandResult(exit_code=0))
+    output = cli("run", "fix", "--verify-command", "check", "--worktree")
+    run_id = run_directories()[0].name[:10]
+    filename = f"autodev-{run_id}.patch"
+    assert f"autodev show {run_id} --patch ~/{filename}" in output
+    cli("show", run_id, "--patch", f"~/{filename}")
+    assert "-original\n+candidate" in (tmp_path / filename).read_text()
+    assert not subprocess.check_output(["git", "status", "--porcelain"], cwd=repo)
+
+
 def test_cli_and_log_show_ranges_and_failures_but_not_private_queries(project):
     _, cli, actions, _, checks = project
     actions.extend([tool("search_code", query="not-for-log"),

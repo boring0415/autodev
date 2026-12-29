@@ -179,7 +179,7 @@ def report(record: RunRecord, agent: Agent, as_json: bool) -> int:
         else:
             print(f"After reviewing the working tree, continue with autodev resume {short_id}")
         if record.source_repository != record.state.repository_path and record.files and "final.diff" in record.evidence:
-            print(f"Export the isolated changes with autodev show {short_id} --patch result.patch")
+            print(f"Export the isolated changes with autodev show {short_id} --patch ~/autodev-{short_id}.patch")
     return 0 if record.verified else 1
 
 

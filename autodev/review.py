@@ -69,6 +69,7 @@ def show(prefix: str | None, *, diff: bool, verification: bool, patch: Path | No
     if as_json:
         print_json(RunRecord.read(directory).details())
     elif patch:
+        patch = patch.expanduser()
         data = _evidence(directory, "final.diff")
         if not data:
             raise ValueError("This run has no changes to export.")
