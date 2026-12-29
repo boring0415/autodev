@@ -15,7 +15,7 @@ from .privacy import redact
 from .providers.openai_compatible import Usage
 from .state import AgentState, CommandResult, FileChange, Phase
 from .storage import atomic_write, home, read_data, run_active
-from .verification import Suite, suite_problem, suite_summary
+from .verification import Suite, redact_test_output, suite_problem, suite_summary
 
 
 class RunRecord(BaseModel):
@@ -97,8 +97,8 @@ class RunRecord(BaseModel):
         state["verification_issue"] = redact(state["verification_issue"])
         for key in ("baseline_result", "first_suite_result", "test_result"):
             if command := state[key]:
-                for field in ("stdout", "stderr"):
-                    command[field] = redact(command[field])
+                command["stdout"] = redact_test_output(self.suite, command["stdout"])
+                command["stderr"] = redact(command["stderr"])
                 if command.get("ctest_cases"):
                     command["ctest_cases"] = [(redact(name), status) for name, status in command["ctest_cases"]]
         # Publish the checkpoint after the evidence it describes.

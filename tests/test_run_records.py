@@ -453,3 +453,19 @@ def test_json_distinguishes_stale_checkpoint_from_saved_failure(project, monkeyp
     response = json.loads(cli("run", "fix", "--verify-command", "check", "--json", code=1))
     assert not response["checkpoint_saved"] and not response["verified"]
     assert response["model_turns"] == 0 and "may be stale" in response["summary"]
+
+
+def test_verified_checkpoint_survives_a_key_matching_ctest_syntax(project, monkeypatch):
+    _, cli, actions, _, _ = project
+    monkeypatch.setenv("LLM_API_KEY", "tests")
+    monkeypatch.setattr("autodev.cli.verification", lambda *args: ("check", "CTest"))
+    stdout = "1/1 Test #1: add ....   Passed  0.01 sec\n100% tests passed, 0 tests failed out of 1"
+    monkeypatch.setattr(DockerRunner, "run", lambda *a, **kw: CommandResult(exit_code=0, stdout=stdout))
+    actions.extend([READ, EDIT, FINISH])
+    saved = json.loads(cli("run", "fix", "--json"))
+    assert saved["verified"] and json.loads(cli("show", "--json")) == saved
+    path = Path(saved["directory"]) / "run.json"
+    data = json.loads(path.read_text())
+    data["state"]["test_result"]["stdout"] = stdout.replace("Passed", "Failed")
+    path.write_text(json.dumps(data))
+    assert "Inconsistent" in cli("show", code=1)

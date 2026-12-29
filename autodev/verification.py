@@ -7,6 +7,7 @@ from collections import Counter
 from pathlib import PurePosixPath
 from typing import Literal
 
+from .privacy import redact
 from .state import CommandResult
 
 CTEST_COMMAND = "ctest --test-dir /tmp/autodev-build --output-on-failure --no-tests=error"
@@ -178,7 +179,17 @@ def ctest_problem(candidate: CommandResult, baseline: CommandResult | None = Non
     return ""
 
 
-_PYTEST_COUNTS = re.compile(r"\b(\d{1,10}) (passed|failed|errors?|skipped|xfailed|xpassed|deselected|warnings?)\b")
+_PYTEST_COUNTS = re.compile(
+    r"\b(\d{1,10}) (passed|failed|errors?|skipped|xfailed|xpassed|deselected|warnings?|subtests passed|reruns?)\b"
+)
+
+
+def _pytest_summary(line: str) -> str:
+    counts, _, duration = line.strip(" =\t\r").rpartition(" in ")
+    if re.fullmatch(r"\d+(?:\.\d+)?s(?: \([\d:]+\))?", duration):
+        if all(_PYTEST_COUNTS.fullmatch(part) for part in counts.split(", ")):
+            return counts
+    return ""
 
 
 def suite_summary(suite: Suite | None, output: str) -> str:
@@ -186,17 +197,38 @@ def suite_summary(suite: Suite | None, output: str) -> str:
         return ctest_summary(output)
     if suite == "pytest":
         for line in reversed(output.splitlines()):
-            counts, _, duration = line.strip(" =\t\r").rpartition(" in ")
-            if _PYTEST_COUNTS.match(counts) and re.fullmatch(r"\d+(?:\.\d+)?s(?: \([\d:]+\))?", duration):
+            if counts := _pytest_summary(line):
                 return counts
     return ""
+
+
+def redact_test_output(suite: Suite | None, output: str) -> str:
+    """A local key like '1' or 'tests' must not invalidate the saved test counts."""
+    masked = redact(output)
+    if not suite or masked == output:
+        return masked
+
+    def safe_line(line: str) -> str:
+        # Retain only fixed framework syntax and counts. Names and diagnostics are still private.
+        if suite == "CTest":
+            if _SUMMARY.fullmatch(line):
+                return line
+            if case := _CASE.match(line):
+                return (line[:case.start(1)] + redact(case[1]) + line[case.end(1):case.end()]
+                        + redact(line[case.end():]))
+        elif _pytest_summary(line):
+            return line
+        return redact(line)
+
+    return "\n".join(safe_line(line) for line in output.split("\n"))
 
 
 def suite_problem(suite: Suite, candidate: CommandResult, baseline: CommandResult | None = None) -> str:
     if suite == "CTest":
         return ctest_problem(candidate, baseline)
-    counts = dict((status, int(n)) for n, status in _PYTEST_COUNTS.findall(suite_summary(suite, candidate.stdout)))
-    if not counts:
+    entries = _PYTEST_COUNTS.findall(suite_summary(suite, candidate.stdout))
+    counts = {status: int(n) for n, status in entries}
+    if not counts or len(counts) != len(entries):
         return "pytest did not report test counts. Check that the terminal summary is enabled."
     if not counts.get("passed") or any(counts.get(key) for key in ("failed", "error", "errors")):
         return "pytest must execute at least one passing test with no failures or errors."

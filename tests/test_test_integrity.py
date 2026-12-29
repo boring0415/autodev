@@ -18,6 +18,7 @@ from autodev.verification import (
     CMAKE_VERIFY,
     CTestInventory,
     ctest_problem,
+    redact_test_output,
     suite_problem,
     suite_summary,
 )
@@ -126,6 +127,24 @@ def test_pytest_summary_with_default_output_and_preexisting_skips():
     after = CommandResult(stdout=f"test.py ..s  [100%]\n===== {fixed} in 66.05s (0:01:06) =====\n", exit_code=0)
     assert suite_summary("pytest", after.stdout) == fixed
     assert not suite_problem("pytest", after, before)
+
+
+def test_pytest_rejects_conflicting_or_unrecognized_outcomes():
+    for invalid in ("1 failed, 0 failed", "1 errors, 0 errors", "1 test failed", "1 subtests failed"):
+        assert suite_problem("pytest", CommandResult(stdout=f"1 passed, {invalid} in 0.02s", exit_code=0))
+    assert not suite_problem("pytest", CommandResult(stdout="1 passed, 2 subtests passed, 1 rerun in 0.2s"))
+
+
+def test_placeholders_keep_structured_counts_without_exposing_test_names_or_diagnostics(monkeypatch):
+    for key in ("1", "Test", "Passed", "tests", "passed", "in", "example-credential"):
+        monkeypatch.setenv("LLM_API_KEY", key)
+        for suite, sample in (("CTest", ctest((f"prefix {key}", "Passed")).stdout),
+                              ("pytest", "===== 1 passed, 1 warning in 0.01s =====")):
+            text = sample + "\nBearer " + key
+            saved = redact_test_output(suite, text)
+            assert "Bearer [redacted]" in saved and f"prefix {key}" not in saved
+            assert suite_summary(suite, saved) == suite_summary(suite, text)
+            assert not suite_problem(suite, CommandResult(exit_code=0, stdout=saved))
 
 
 def test_ctest_capture_handles_split_unicode_lines_and_enforces_a_bound():
