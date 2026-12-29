@@ -6,7 +6,7 @@ import tempfile
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import BinaryIO
+from typing import IO
 
 from ..state import CommandResult as DockerResult
 from ..workspace import ToolContext
@@ -41,7 +41,7 @@ def _snapshot(context: ToolContext, destination: Path) -> None:
         Path(directory).chmod(0o755)
 
 
-def _capture(stream: BinaryIO) -> str:
+def _capture(stream: IO[bytes]) -> str:
     # Drain both pipes even after the limit so a verbose child cannot deadlock.
     limit = 16 * 1024
     tail = b""
@@ -89,7 +89,7 @@ class DockerRunner:
                 context = repository_root if isinstance(repository_root, ToolContext) else ToolContext(repository_root)
                 _snapshot(context, source)
                 argv = [
-                    "docker", "run", "--rm", "--name", name, "--pull", "never",
+                    "docker", "create", "--rm", "--name", name, "--pull", "never",
                     "--network", "none", "--cpus", "1", "--memory", "512m", "--pids-limit", "128",
                     "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--read-only",
                     "--user", "65534:65534", "--log-driver", "none", "--env", "HOME=/tmp",
@@ -104,24 +104,44 @@ class DockerRunner:
 
     @staticmethod
     def _execute(argv: list[str], name: str, timeout: int) -> DockerResult:
-        with subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+        # On slow storage, preparing an image layer can outlast a short command timeout.
+        # Wait for a named container so timeout cleanup cannot race its creation.
+        try:
+            created = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=60,
+                                     text=True, errors="replace", check=False)
+            if created.returncode:
+                return DockerResult(stderr=created.stderr.strip() or "Docker could not create the sandbox",
+                                    exit_code=125)
+            return DockerRunner._start(name, timeout)
+        except subprocess.TimeoutExpired:
+            cleanup = _remove(name)
+            return DockerResult(stderr="Docker could not create the sandbox within 60s. " + cleanup,
+                                timed_out=True)
+        except (OSError, KeyboardInterrupt):
+            _remove(name)
+            raise
+
+    @staticmethod
+    def _start(name: str, timeout: int) -> DockerResult:
+        with subprocess.Popen(["docker", "start", "--attach", name],
+                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                               stderr=subprocess.PIPE) as process, ThreadPoolExecutor(2) as readers:
+            assert process.stdout is not None and process.stderr is not None
             stdout = readers.submit(_capture, process.stdout)
             stderr = readers.submit(_capture, process.stderr)
             timed_out = False
-            cleanup = ""
             try:
                 process.wait(timeout=timeout)
             except subprocess.TimeoutExpired:
                 timed_out = True
                 process.kill()
                 process.wait()
-                cleanup = _remove(name)
             except KeyboardInterrupt:
                 process.kill()
                 process.wait()
-                _remove(name)
                 raise
+            # --rm handles normal exits, but a failed start can leave a created container.
+            cleanup = _remove(name) if timed_out or process.returncode else ""
             errors = [stderr.result(), f"command timed out after {timeout}s" if timed_out else "", cleanup]
             return DockerResult(stdout=stdout.result(), stderr="\n".join(filter(None, errors)),
                                 exit_code=None if timed_out else process.returncode, timed_out=timed_out)
