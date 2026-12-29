@@ -54,6 +54,7 @@ export LLM_API_KEY
 - 基础地址会追加 `/chat/completions`，也接受包含该路径的完整地址。地址中不能放凭据、查询参数或片段。远程服务请用 HTTPS。
 - `LLM_BASE_URL` 和 `LLM_MODEL` 优先于已保存的全局设置。密钥只从 `LLM_API_KEY` 读取。项目内的 `.env` 不会自动加载。[环境变量示例](.env.example)
 - `autodev init --model-timeout 90` 可以调整模型读取超时，默认 60 秒。`doctor` 只核对本机设置，不会发起模型请求。`run` 和 `resume` 会请求所配置的服务，可能产生费用。
+- 单独执行 `autodev init` 可查看配置提示，不会改写文件。`autodev doctor` 会尝试识别当前项目。未配置项目的工作树和构建问题仅作提示，指定 `--repo` 或保存项目设置后会严格检查。
 
 ### 2. 检查并运行
 

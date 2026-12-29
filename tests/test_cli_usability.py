@@ -23,6 +23,44 @@ def test_no_arguments_shows_a_starting_point_and_typos_suggest_commands(cli_home
     assert not (cli_home / ".autodev").exists()
 
 
+def test_init_without_options_is_helpful_and_read_only(cli_home, capsys):
+    config = cli_home / ".autodev/config.json"
+    assert app(["init"]) == 0
+    first = capsys.readouterr().out
+    assert "autodev init --base-url" in first and "autodev demo --build" in first
+    assert not config.exists()
+    assert app(["init", "--model", "saved"]) == 0
+    before = config.stat()
+    assert app(["init"]) == 0
+    assert config.stat().st_mtime_ns == before.st_mtime_ns and config.stat().st_ino == before.st_ino
+
+
+def test_doctor_finds_implicit_projects_and_reserves_strict_checks_for_explicit_use(
+    make_repo, cli_home, monkeypatch, capsys,
+):
+    repo = make_repo({"计算 core/CMakeLists.txt": "project(hello)"})
+    monkeypatch.chdir(repo / "计算 core")
+    monkeypatch.setattr("autodev.diagnostics.checked", lambda _: "available")
+    monkeypatch.setattr("autodev.diagnostics.check_image", lambda _: "sha256:" + "a" * 64)
+    assert app(["doctor"]) == 0
+    output = capsys.readouterr().out
+    assert str(repo) in output and "cmake -S '计算 core'" in output
+    assert "Model turn limit: 16" in output
+    (repo / "draft.cpp").write_text("local changes")
+    assert app(["doctor"]) == 0
+    optional = capsys.readouterr().out
+    assert "Working tree (optional)" in optional and "draft.cpp" not in optional
+    assert app(["doctor", "--repo", str(repo)]) == 1
+    strict = capsys.readouterr().out
+    assert "--worktree" in strict and "draft.cpp" in strict
+
+
+def test_partial_flag_cannot_silently_override_the_verification_command(cli_home, capsys):
+    assert app(["run", "fix", "--ver", "true", "--json"]) == 2
+    assert "Unknown option --ver" in json.loads(capsys.readouterr().out)["error"]
+    assert not (cli_home / ".autodev").exists()
+
+
 @pytest.mark.parametrize("args", [
     ["--api-key", "fake-key-on-cli"], ["--api-key=fake-key-on-cli"], ["--secret", "fake-key-on-cli"],
 ])

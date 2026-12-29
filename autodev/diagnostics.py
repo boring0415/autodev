@@ -49,33 +49,37 @@ def doctor(image: str | None = None, repo: Path | None = None, require_model: bo
     print(f"Python {sys.version.split()[0]}")
     failures = 0
 
-    def probe(name, check):
+    def probe(name, check, *, required=True):
         nonlocal failures
         try:
             result = check()
             print(terminal_text(f"{name}: {result}"))
             return result
         except (OSError, ValueError) as exc:
-            print(terminal_text(f"{name}: {exc}"))
-            failures += 1
+            label = name if required else f"{name} (optional)"
+            message = str(exc) if required else str(exc).partition("\n")[0]
+            print(terminal_text(f"{label}: {message}"))
+            failures += int(required)
             return None
 
     git_available = probe("Git", lambda: checked(["git", "--version"]))
-    if git_available and repo is None and settings.projects:
+    root = None
+    if git_available and repo is None:
         try:
-            current = repository_root(Path.cwd(), discover=True)
+            root = repository_root(Path.cwd(), discover=True)
         except (ValueError, OSError):
-            pass  # Outside a configured project, check the global demo prerequisites.
-        else:
-            if str(current) in settings.projects:
-                repo = current
-    if git_available and repo is not None:
+            pass  # Outside a project, only check the environment.
+    elif git_available and repo is not None:
         root = probe("Git project", lambda: repository_root(repo))
-        if root:
-            project = settings.project(root, image=image)
-            image = project.image
-            probe("Working tree", lambda: "clean" if clean_repository(root) else "")
-            probe("Verification", lambda: verification(root, project)[0])
+    if root:
+        strict = repo is not None or str(root) in settings.projects
+        if repo is None:
+            print(terminal_text(f"Git project: {root}"))
+        project = settings.project(root, image=image)
+        image = project.image
+        probe("Working tree", lambda: "clean" if clean_repository(root) else "", required=strict)
+        probe("Verification", lambda: verification(root, project)[0], required=strict)
+        print(f"Model turn limit: {project.max_iterations}")
     engine = probe("Docker Engine", lambda: checked([
         "docker", "info", "--format", "{{.ServerVersion}} (cgroups: {{.CgroupDriver}})"
     ]))

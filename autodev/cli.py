@@ -40,6 +40,29 @@ def project_options(args: argparse.Namespace) -> dict:
     return {key: getattr(args, key, None) for key in ("image", "verify_command", "cmake_dir", "max_iterations")}
 
 
+def _configure_project(settings: Settings, args: argparse.Namespace) -> list[str]:
+    options = project_options(args)
+    configuring = any(value is not None for value in options.values())
+    if not (args.repo or args.reset_project or configuring):
+        return []
+    repo = repository_root(args.repo or Path.cwd(), discover=args.repo is None)
+    if home().resolve().is_relative_to(repo):
+        raise ValueError("Keep AutoDev's data directory outside the working tree.")
+    saved = [f"Project: {repo}"]
+    if args.reset_project:
+        settings.projects.pop(str(repo), None)
+        saved.append("Cleared previously saved project options.")
+    if configuring or not args.reset_project:
+        project = settings.project(repo, **options)
+        if project.cmake_dir:
+            verification(repo, project)
+        settings.projects[str(repo)] = project
+        saved.append(f"Image: {project.image or DEFAULT_IMAGE} · Model turn limit: {project.max_iterations}")
+        saved.append("Verification: " + (project.verify_command or
+                     (f"CMake in {project.cmake_dir}" if project.cmake_dir else "automatic")))
+    return saved
+
+
 def initialize(args: argparse.Namespace) -> int:
     settings = Settings.load()
     if args.base_url is not None:
@@ -48,26 +71,12 @@ def initialize(args: argparse.Namespace) -> int:
         settings.model = args.model.strip()
     if args.model_timeout is not None:
         settings.model_timeout = args.model_timeout
-    options = project_options(args)
-    configuring = any(value is not None for value in options.values())
-    saved = []
-    if args.repo or args.reset_project or configuring:
-        repo = repository_root(args.repo or Path.cwd(), discover=args.repo is None)
-        if home().resolve().is_relative_to(repo):
-            raise ValueError("Keep AutoDev's data directory outside the working tree.")
-        saved.append(f"Project: {repo}")
-        if args.reset_project:
-            settings.projects.pop(str(repo), None)
-            saved.append("Cleared previously saved project options.")
-        if configuring or not args.reset_project:
-            project = settings.project(repo, **options)
-            if project.cmake_dir:
-                verification(repo, project)
-            settings.projects[str(repo)] = project
-            saved.append(f"Image: {project.image or DEFAULT_IMAGE} · Model turn limit: {project.max_iterations}")
-            saved.append("Verification: " + (project.verify_command or
-                         (f"CMake in {project.cmake_dir}" if project.cmake_dir else "automatic")))
-    settings.save()
+    saved = _configure_project(settings, args)
+    if saved or any(value is not None for value in (args.base_url, args.model, args.model_timeout)):
+        settings.save()
+    else:
+        print("Try autodev demo --build without a model key.")
+        print("For project image and verification settings, see autodev init --help.")
     saved.append(f"Local settings: {home() / 'config.json'}")
     overrides = [name for name in ("LLM_BASE_URL", "LLM_MODEL") if name in os.environ]
     if overrides:
@@ -75,8 +84,8 @@ def initialize(args: argparse.Namespace) -> int:
     print(terminal_text("\n".join(saved)))
     print("API keys are only read from LLM_API_KEY. Repository .env files are never loaded.")
     try:
-        settings.provider()
-        print("Check your project with autodev doctor --repo .")
+        provider = settings.provider()
+        print(terminal_text(f"Selected model: {provider.model}. Check your project with autodev doctor --repo ."))
     except ValueError as exc:
         print(terminal_text(str(exc)))
     return 0
@@ -246,6 +255,10 @@ class _UsageError(Exception):
 
 
 class _Parser(argparse.ArgumentParser):
+    def __init__(self, *args, **kwargs):
+        # A partial option must not accidentally override the verification command.
+        super().__init__(*args, allow_abbrev=False, **kwargs)
+
     def error(self, message: str):
         if "--api-key" in message or "--api_key" in message:
             message = "Set LLM_API_KEY in your shell. Do not put credentials in command-line arguments."
@@ -272,7 +285,7 @@ def _parse(argv: list[str]) -> argparse.Namespace | None:
     health.add_argument("--image", help="Check a specific local sandbox image")
     health.add_argument("--repo", type=Path, help="Also check a Git project and its verification settings")
     health.add_argument("--require-model", action="store_true", help="Fail if model settings are missing")
-    init = commands.add_parser("init", help="Save user-local model or per-project defaults")
+    init = commands.add_parser("init", help="Show setup guidance or save model and project defaults")
     init.add_argument("--base-url", help="Global OpenAI-compatible endpoint (no credentials)")
     init.add_argument("--model", help="Global model ID")
     init.add_argument("--model-timeout", type=int, help="Model read timeout in seconds (default 60)")
@@ -295,20 +308,20 @@ def _parse(argv: list[str]) -> argparse.Namespace | None:
     task.add_argument("--json", action="store_true", help="Print only the machine-readable result")
     task.add_argument("--worktree", action="store_true", help="Edit a detached copy of HEAD, leaving local changes out")
     recent = commands.add_parser("history", help="List recent runs across projects")
-    recent.add_argument("--limit", type=int, default=10)
+    recent.add_argument("--limit", type=int, default=10, help="Number of recent runs (default 10)")
     recent.add_argument("--repo", type=Path, help="Filter by project root")
-    recent.add_argument("--json", action="store_true")
+    recent.add_argument("--json", action="store_true", help="Print a JSON array of runs")
     inspect = commands.add_parser("show", help="Review the latest run or a unique ID prefix")
-    inspect.add_argument("id", nargs="?")
+    inspect.add_argument("id", nargs="?", help="Unique ID prefix, 4 or more characters (default: latest overall)")
     evidence = inspect.add_mutually_exclusive_group()
     evidence.add_argument("--diff", action="store_true", help="Display the changes")
     evidence.add_argument("--verification", action="store_true", help="Display recorded verification output")
     evidence.add_argument("--patch", type=Path, metavar="FILE", help="Export the exact patch to a new file")
-    evidence.add_argument("--json", action="store_true")
+    evidence.add_argument("--json", action="store_true", help="Print task details and verification status as JSON")
     resume = commands.add_parser("resume", help="Continue a failed or interrupted run after checking the working tree")
     resume.add_argument("id", nargs="?", help="Unique run ID prefix (default: latest in this project)")
     resume.add_argument("--max-iterations", type=int, help="Fresh model turn budget")
-    resume.add_argument("--json", action="store_true")
+    resume.add_argument("--json", action="store_true", help="Print only the machine-readable result")
     if not argv:
         parser.print_help()
         return None
