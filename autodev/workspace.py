@@ -51,7 +51,7 @@ def _search_order(name: str) -> tuple[bool, bool, str]:
 
 
 def _text(path: Path) -> str:
-    with open_regular(path) as stream:
+    with open_regular(path, source=True) as stream:
         data = stream.read(MAX_TEXT + 1)
     if len(data) > MAX_TEXT or b"\0" in data:
         raise ValueError("expected a UTF-8 text file up to 128 KiB")
@@ -328,6 +328,7 @@ class ToolContext:
         protect_tests(name, self._original.get(name, old), content)
         if self._tracked is not None:
             self.check_edits()
+        self.safe_path(name)
         target.parent.mkdir(parents=True, exist_ok=True)
         stream = tempfile.NamedTemporaryFile(dir=target.parent, delete=False)
         temporary = Path(stream.name)

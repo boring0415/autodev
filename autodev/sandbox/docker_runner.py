@@ -25,7 +25,7 @@ def _snapshot(context: ToolContext, destination: Path) -> dict[str, os.stat_resu
             raise ValueError("sandbox snapshot exceeds 10,000 files")
         target = destination / name
         target.parent.mkdir(parents=True, exist_ok=True)
-        with open_regular(source) as stream, target.open("wb") as copy:
+        with open_regular(source, source=True) as stream, target.open("wb") as copy:
             info = inputs[name] = os.fstat(stream.fileno())
             remaining -= info.st_size
             if remaining < 0:

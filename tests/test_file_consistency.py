@@ -13,6 +13,64 @@ from autodev.storage import open_regular, read_data
 from autodev.workspace import ToolContext
 
 
+@pytest.mark.parametrize("operation", ["read", "search", "snapshot", "create"])
+def test_replaced_parent_must_not_supply_sources_or_receive_new_folders(tmp_path, monkeypatch, operation):
+    repo = tmp_path / "repo"
+    folder = repo / "src"
+    folder.mkdir(parents=True)
+    (folder / "unit.cpp").write_text("project")
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / "unit.cpp").write_text("unrelated")
+    ctx = ToolContext(repo)
+    select = ctx.safe_path
+
+    def replaced(*args, **kwargs):
+        chosen = select(*args, **kwargs)
+        folder.rename(repo / "previous")
+        try:
+            folder.symlink_to(other, target_is_directory=True)
+        except OSError:
+            pytest.skip("directory links unavailable")
+        return chosen
+
+    monkeypatch.setattr(ctx, "safe_path", replaced)
+    if operation == "read":
+        with pytest.raises(ValueError):
+            ctx.read("src/unit.cpp")
+    elif operation == "search":
+        assert list(ctx.search_sources(None, None)) == []
+    elif operation == "snapshot":
+        monkeypatch.setattr("shutil.which", lambda _: "docker")
+        monkeypatch.setattr(DockerRunner, "_execute", lambda *a: pytest.fail("unexpected snapshot"))
+        assert DockerRunner().run(["true"], repository_root=ctx).exit_code == 125
+    else:
+        with pytest.raises(ValueError):
+            ctx.edit("src/generated/output.cpp", "new")
+        assert not (other / "generated").exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows may prevent replacement of an open file")
+def test_atomic_editor_save_during_a_source_read_is_detected(tmp_path, monkeypatch):
+    ctx = ToolContext(tmp_path)
+    target = tmp_path / "main.cpp"
+    target.write_text("before")
+    replacement = tmp_path / "new"
+    replacement.write_text("after")
+    fstat = os.fstat
+
+    def save_when_opened(fd):
+        result = fstat(fd)
+        if replacement.exists() and os.path.samestat(result, target.stat()):
+            replacement.replace(target)
+        return result
+
+    monkeypatch.setattr(os, "fstat", save_when_opened)
+    with pytest.raises(ValueError, match="changed during read"):
+        ctx.read("main.cpp")
+    assert ctx.read("main.cpp") == "after"
+
+
 @pytest.mark.parametrize("link", ["soft", "hard"])
 def test_links_are_refused_even_after_path_selection(tmp_path, link, monkeypatch):
     outside = tmp_path / "other"

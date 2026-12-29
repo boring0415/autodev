@@ -47,11 +47,15 @@ def atomic_write(path: Path, data: str | bytes, *, replace: bool = True) -> None
 
 
 @contextmanager
-def open_regular(path: Path) -> Iterator[IO[bytes]]:
+def open_regular(path: Path, *, source: bool = False) -> Iterator[IO[bytes]]:
     """Check the opened file too. A path may have changed since the visibility check."""
     before = path.lstat()
     if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1:
         raise ValueError(f"Missing or unsafe file: {path.name}")
+    # Source paths are already physical. Recheck their parent after selection and
+    # bind the opened file to the identity observed immediately before this check.
+    if source and path.parent.resolve(strict=True) != path.parent:
+        raise ValueError(f"Source directory changed before opening: {path.name}")
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     with os.fdopen(os.open(path, flags | getattr(os, "O_BINARY", 0)), "rb") as stream:
         opened = os.fstat(stream.fileno())
@@ -59,7 +63,11 @@ def open_regular(path: Path) -> Iterator[IO[bytes]]:
             raise ValueError(f"File changed before opening: {path.name}")
         yield stream
         after = os.fstat(stream.fileno())
-        if after.st_mtime_ns != opened.st_mtime_ns or after.st_size != opened.st_size:
+        # A reader of run.json can keep an old complete checkpoint during atomic
+        # publication. For project sources, even a rename over the path invalidates it.
+        if (after.st_mtime_ns != opened.st_mtime_ns or after.st_size != opened.st_size
+                or source and (after.st_nlink != 1 or after.st_ctime_ns != opened.st_ctime_ns
+                               or not os.path.samestat(after, path.lstat()))):
             raise ValueError(f"File changed during read: {path.name}")
 
 
