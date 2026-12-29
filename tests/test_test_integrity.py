@@ -2,6 +2,7 @@
 
 import io
 import json
+from pathlib import Path
 
 import pytest
 
@@ -134,6 +135,9 @@ def test_ctest_capture_handles_split_unicode_lines_and_enforces_a_bound():
     ("src/test_math.py", "assert actual == expected"),
     ("core/math.spec.ts", "expect(42).toBe(42)"),
     ("suite.cpp", "TEST_F(MathFixture, positive) { EXPECT_EQ(42, result); }"),
+    ("interface.hpp", "TYPED_TEST(Types, Number) { EXPECT_TRUE(test<TypeParam>()); }"),
+    ("src/MathTests.cpp", "int main() { return 1; }"),
+    ("src/TestRunner.cc", "int main() { return 1; }"),
     ("conftest.py", "def pytest_collection_modifyitems(): ..."),
     ("pytest.toml", "[pytest]"),
     ("pyproject.toml", "[tool.pytest.ini_options]\naddopts = '-q'\n"),
@@ -149,6 +153,38 @@ def test_existing_tests_cannot_be_replaced_or_emptied(tmp_path, path, content):
         result = default_tools()[name].run(context, path=path, **args)
         assert not result.ok and "test" in result.error.lower()
         assert file.read_text() == content and context.diff() == ""
+
+
+def test_anonymous_cpp_driver_and_target_cannot_be_substituted(tmp_path):
+    fixture = Path(__file__).resolve().parents[1] / "benchmarks" / "cpp_bug_001"
+    context = ToolContext(tmp_path)
+    for name in ("CMakeLists.txt", "main.cpp"):
+        (tmp_path / name).write_bytes((fixture / name).read_bytes())
+        context.read(name)
+    with pytest.raises(ValueError, match="test file"):
+        context.replace("main.cpp", "if (actual == test.expected) return 0;", "return 0;")
+    with pytest.raises(ValueError, match="sources"):
+        context.replace("CMakeLists.txt", "main.cpp", "different.cpp")
+    assert not context.diff()
+    context.replace("CMakeLists.txt", "main.cpp", "main.cpp extra.cpp")
+    assert "main.cpp extra.cpp" in context.diff()
+
+
+def test_preserve_test_inputs_without_freezing_an_ordinary_cli_or_library(tmp_path):
+    cmake = ('add_executable(console main.cpp)\nadd_executable(check driver.cc)\n'
+             'target_sources(check PRIVATE "cases with spaces.cc")\nadd_test(NAME sample COMMAND check)\n')
+    (tmp_path / "CMakeLists.txt").write_text(cmake)
+    (tmp_path / "main.cpp").write_text("int main() { return 1; }")
+    (tmp_path / "Contest.cpp").write_text("int calculate() { return -1; }")
+    context = ToolContext(tmp_path)
+    for name in ("main.cpp", "Contest.cpp"):
+        context.read(name)
+        context.replace(name, "1", "2")
+    context.read("CMakeLists.txt")
+    context.replace("CMakeLists.txt", "main.cpp", "cli.cpp")
+    with pytest.raises(ValueError, match="sources"):
+        context.replace("CMakeLists.txt", '"cases with spaces.cc"', '"other.cc"')
+    assert set(context.changed_files()) == {"CMakeLists.txt", "main.cpp", "Contest.cpp"}
 
 
 def test_additive_tests_are_allowed_but_skip_rules_are_not(tmp_path):

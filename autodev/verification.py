@@ -32,7 +32,9 @@ def cmake_verify(source: str = ".") -> str:
 CMAKE_VERIFY = cmake_verify()
 _TEST_DIRS = {"tests", "test", "spec", "specs", "__tests__"}
 _TEST_STEM = re.compile(r"(^|[._-])(tests?|spec)([._-]|$)")
-_TEST_MACRO = re.compile(r"^[ \t]*(?:TEST|TEST_F|TEST_P|TEST_CASE|BOOST_AUTO_TEST_CASE)\s*\(", re.M)
+_TEST_MACRO = re.compile(
+    r"^[ \t]*(?:TEST|TEST_F|TEST_P|TYPED_TEST|TYPED_TEST_P|TEST_CASE|BOOST_AUTO_TEST_CASE)\s*\(", re.M,
+)
 _REGISTRATION = re.compile(
     r"^[ \t]*(?:enable_testing|add_test|gtest_add_tests|gtest_discover_tests|catch_discover_tests)"
     r"\s*\([^)]*\)", re.I | re.M,
@@ -41,6 +43,39 @@ _OVERRIDE = re.compile(
     r"\b(?:DISABLED|WILL_FAIL|SKIP_RETURN_CODE|SKIP_REGULAR_EXPRESSION|PASS_REGULAR_EXPRESSION)\b"
     r"|\bBUILD_TESTING\s+(?:OFF|FALSE|0)\b", re.I,
 )
+_SOURCES = re.compile(r"^[ \t]*(?:add_executable|target_sources)\s*\(([^)]*)\)", re.I | re.M)
+
+
+def _test_inputs(cmake: str) -> set[tuple[str, str]]:
+    """Catch source substitutions even when a CTest name and command stay unchanged."""
+    registrations = "\n".join(_REGISTRATION.findall(cmake))
+    names = set(re.findall(r"[\w+.-]+", registrations))
+    inputs = set()
+    for definition in _SOURCES.findall(cmake):
+        words = re.findall(r'"[^"]*"|[^\s"]+', re.sub(r"#[^\n]*", "", definition))
+        if not words:
+            continue
+        target = words[0].strip('"')
+        if target in names or _TEST_STEM.search(target.casefold()):
+            inputs.update((target, word.strip('"')) for word in words[1:] if word not in {
+                "PRIVATE", "PUBLIC", "INTERFACE", "WIN32", "MACOSX_BUNDLE", "EXCLUDE_FROM_ALL",
+            })
+    return inputs
+
+
+def _test_source(name: str, path: PurePosixPath, original: str) -> bool:
+    stem = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", PurePosixPath(name).stem).casefold()
+    if (_TEST_DIRS.intersection(path.parts[:-1]) or _TEST_STEM.search(stem)
+            or path.name == "conftest.py" or path.name in PYTEST_FILES):
+        return True
+    if path.suffix not in {".c", ".cpp", ".cc", ".cxx", ".hpp", ".h"}:
+        return False
+    # Small C++ suites often use a table of inputs and expectations in an ordinary main.cpp.
+    return bool(_TEST_MACRO.search(original) or (
+        re.search(r"\b(?:int|auto)\s+main\s*\(", original)
+        and re.search(r"\b(?:cases|test_cases|testCases|TestCase)\b", original)
+        and re.search(r"\bexpected\b", original)
+    ))
 
 
 def protect_tests(name: str, original: str | None, content: str) -> None:
@@ -50,13 +85,12 @@ def protect_tests(name: str, original: str | None, content: str) -> None:
     path = PurePosixPath(name.casefold())
     if path.name == "cmakelists.txt" or path.suffix == ".cmake":
         if (Counter(_REGISTRATION.findall(original)) - Counter(_REGISTRATION.findall(content))
-                or Counter(_OVERRIDE.findall(content)) - Counter(_OVERRIDE.findall(original))):
-            raise ValueError("Preserve existing test registrations and do not add CTest skip or override rules.")
+                or Counter(_OVERRIDE.findall(content)) - Counter(_OVERRIDE.findall(original))
+                or _test_inputs(original) - _test_inputs(content)):
+            raise ValueError("Preserve test registrations and their sources. Do not add CTest skip or override rules.")
     elif path.name == "pyproject.toml" and pytest_settings(original) != pytest_settings(content):
         raise ValueError("Preserve the project's pytest settings.")
-    elif (_TEST_DIRS.intersection(path.parts[:-1]) or _TEST_STEM.search(path.stem)
-          or path.name == "conftest.py" or path.name in PYTEST_FILES
-          or (path.suffix in {".cpp", ".cc", ".cxx", ".hpp"} and _TEST_MACRO.search(original))):
+    elif _test_source(name, path, original):
         raise ValueError(f"Existing test file {name} is protected. Fix the implementation or add a new test file.")
 
 
