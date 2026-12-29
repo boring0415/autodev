@@ -167,3 +167,19 @@ def test_missing_assets_are_an_actionable_error(tmp_path, monkeypatch):
     monkeypatch.setattr(demo, "files", lambda _: [])
     with pytest.raises(ValueError, match="Reinstall"):
         demo.assets()
+
+
+@pytest.mark.parametrize("malformed", [
+    '{"exit_code":8,"stdout":null}', '{"exit_code":"private-value"}',
+    '{"exit_code":8,"exit_code":5}', 'null', '{"truncated":',
+])
+def test_legacy_resume_rejects_invalid_evidence_before_editing(tmp_path, malformed):
+    folder = tmp_path / "prepared"
+    demo._checkout(folder)
+    original = (folder / "repo/average.cpp").read_bytes()
+    (folder / "baseline.json").write_text(malformed)
+    with pytest.raises(RuntimeError, match="baseline.json") as exc:
+        demo.repair(folder, "pinned")
+    assert "private-value" not in str(exc.value)
+    assert not (folder / "run.jsonl").exists()
+    assert (folder / "repo/average.cpp").read_bytes() == original

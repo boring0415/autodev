@@ -16,6 +16,7 @@ from .diagnostics import check_image
 from .feedback import diagnosis
 from .logging import display_text, terminal_text
 from .privacy import child_env
+from .providers import unique_json_object
 from .records import RunRecord
 from .repository import clean_repository, git, output
 from .sandbox.docker_runner import DockerRunner
@@ -65,22 +66,20 @@ def report(directory: Path, title: str, details: str = "", *, verbose: bool = Tr
         print(message, file=stream)
 
 
-def check_build(directory: Path, label: str, image: str, verbose: bool) -> dict:
+def check_build(directory: Path, label: str, image: str, verbose: bool) -> CommandResult:
     result = DockerRunner(image).run(VERIFY, repository_root=directory / "repo", timeout=120)
     evidence = {**result.model_dump(), "image_id": image}
     save_json(directory / f"{label}.json", evidence)
     counts = ctest_summary(result.stdout) or result.stderr[-500:]
     report(directory, f"{label}: exit {result.exit_code} · {counts}",
            result.stdout + "\n" + result.stderr, verbose=verbose)
-    return evidence
+    return result
 
 
-def require_baseline(result: dict) -> None:
-    if not isinstance(result, dict):
-        raise RuntimeError("Missing CTest result. Check the sandbox command and image.")
-    if (result.get("exit_code") != 8 or result.get("timed_out")
-            or "fractional: expected 1.5, got 1" not in result.get("stdout", "")):
-        detail = diagnosis(CommandResult(**result))
+def require_baseline(result: CommandResult) -> None:
+    if (result.exit_code != 8 or result.timed_out
+            or "fractional: expected 1.5, got 1" not in result.stdout):
+        detail = diagnosis(result)
         raise RuntimeError(f"Expected a failing fractional CTest case. {detail or 'Check the sandbox image.'}")
 
 
@@ -142,7 +141,7 @@ class ScriptedProvider:
         elif self.turn == 6:
             if state["current_phase"] != "REFLECT":
                 raise RuntimeError("The system did not return failed verification for a retry")
-            require_baseline(state["test_result"])
+            require_baseline(CommandResult.model_validate(state["test_result"]))
             action = {"action": "plan", "items": ["CTest still reports 1. Accumulate in double before division"]}
         else:
             raise RuntimeError("Script exhausted before verified completion")
@@ -187,18 +186,22 @@ def repair(directory: Path, image: str) -> Agent:
         raise ValueError("Use a separate --prepare-only directory without existing repair outputs or links.")
     read_data(directory / "report.txt")  # Never append to a linked report from a different directory.
     agent = _agent(directory, image, verbose=True)
-    baseline = json.loads(read_data(directory / "baseline.json"))
+    try:
+        saved = json.loads(read_data(directory / "baseline.json"), object_pairs_hook=unique_json_object)
+        baseline = CommandResult.model_validate(saved)
+    except (ValueError, RecursionError):
+        raise RuntimeError("Invalid baseline.json. Run --prepare-only in a new directory.") from None
     require_baseline(baseline)
     fixture = assets() / "benchmarks" / "cpp_bug_001"
-    if (baseline.get("image_id", image) != image
+    if (saved.get("image_id", image) != image
             or any(read_data(repo / f) != (fixture / f).read_bytes() for f in SOURCE_FILES)):
         raise RuntimeError("Use the unchanged benchmark and image from --prepare-only.")
-    agent.state.baseline_result = CommandResult(**baseline)
+    agent.state.baseline_result = baseline
     exits = _replay(agent, directory, verbose=True)
-    independent = CommandResult(**check_build(directory, "independent-verification", image, True))
+    independent = check_build(directory, "independent-verification", image, True)
     _require_final(independent, agent.state)
     summary = (f"cpp_bug_001 verified with scripted replies in {agent.state.iteration} turns.\n"
-               f"CTest exits: baseline {baseline['exit_code']}, candidates {exits}, independent {independent.exit_code}.\n"
+               f"CTest exits: baseline {baseline.exit_code}, candidates {exits}, independent {independent.exit_code}.\n"
                f"Files changed: {', '.join(agent.state.modified_files)}\n"
                f"Diff: {directory / 'final.diff'}\nRun log: {directory / 'run.jsonl'}")
     atomic_write(directory / "summary.txt", summary + "\n")
@@ -228,11 +231,10 @@ def _recorded_demo(directory: Path, image: str) -> None:
     agent.checkpoint = checkpoint
     try:
         record.capture(agent)
-        baseline = check_build(directory, "baseline", image, False)
-        state.baseline_result = CommandResult(**baseline)
-        require_baseline(baseline)
+        state.baseline_result = check_build(directory, "baseline", image, False)
+        require_baseline(state.baseline_result)
         _replay(agent, directory, verbose=False)
-        independent = CommandResult(**check_build(directory, "independent-verification", image, False))
+        independent = check_build(directory, "independent-verification", image, False)
         _require_final(independent, state)
         state.summary = "Scripted demo. Fixed integer division and verified in a fresh container."
     except (ValueError, OSError, RuntimeError, KeyboardInterrupt) as exc:
