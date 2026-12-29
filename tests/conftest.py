@@ -1,8 +1,17 @@
 """Temporary repositories and CLI homes that cannot consume a developer's model settings."""
 
+import os
 import subprocess
 
 import pytest
+
+
+@pytest.fixture(autouse=True)
+def isolate_git(monkeypatch):
+    """Fixture commits must never use the developer's index, hooks, ignores or signing key."""
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY"):
+        monkeypatch.delenv(key, raising=False)
 
 
 @pytest.fixture
