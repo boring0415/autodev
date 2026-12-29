@@ -7,19 +7,31 @@ permissions:
 
 jobs:
   test:
+    name: Python ${{ matrix.python }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.12', '3.13', '3.14']
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.12'
-      - run: python -m pip install -e ".[test]"
-      - name: Unit tests
-        run: python -m pytest -q -m "not integration"
+          python-version: ${{ matrix.python }}
+      - run: python -m pip install ".[test]"
+      - name: Test the installed package outside the checkout
+        working-directory: ${{ runner.temp }}
+        run: |
+          python -m pip check
+          autodev --version
+          python -m pytest -q "$GITHUB_WORKSPACE/tests" -m "not integration"
       - name: Build C++ sandbox image
+        if: matrix.python == '3.12'
         run: |
           docker info
           docker build -f Dockerfile.sandbox.cpp -t autodev-cpp-sandbox:latest .
-      - name: Docker isolation and cpp_bug_001 repair
-        run: python -m pytest -q -m integration
+      - name: Docker isolation, C++ repairs and recovery
+        if: matrix.python == '3.12'
+        working-directory: ${{ runner.temp }}
+        run: python -m pytest -q "$GITHUB_WORKSPACE/tests" -m integration
