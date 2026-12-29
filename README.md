@@ -81,7 +81,7 @@ autodev run "修复空输入时的计算错误，增加回归测试"
 
 项目设置按 Git 根目录保存在本机，优先顺序为本次命令行参数、已保存的项目选项、自动识别与默认值。`autodev init --reset-project` 清除当前项目的选项，保留全局模型配置。镜像须能离线运行，并提供 `/bin/sh`、`mkdir` 和 `cp`。
 
-AutoDev 会保护已识别的测试文件和测试配置。需要补回归用例时，可以要求它在新文件里添加。若要调整 pytest 用例发现规则，请先自行修改并提交，再运行任务。
+AutoDev 会保护已识别的测试文件和配置，并核对 CTest 和 pytest 中原有的用例。可以要求它把回归测试写在新文件里。若要调整 `conftest.py` 或 pytest 用例发现规则，请先自行修改并提交，再运行任务。
 
 <details>
 <summary>给只依赖 Python 标准库和 pytest 的项目准备镜像</summary>
@@ -127,6 +127,7 @@ autodev verify
 | 找不到 `autodev` | 重新激活安装用的虚拟环境，用 `python -m autodev --version` 核实解释器。 |
 | Docker 无法连接或镜像不存在 | 启动 Docker Desktop 或 Docker Engine，运行 `docker info`。默认镜像用 `autodev demo --build` 构建，自定义镜像用 `docker image inspect IMAGE` 核对。 |
 | 未找到测试命令或用例 | 确认构建文件已纳入 Git。CMake 工程检查 `enable_testing()` 和 `add_test`，多工程指定 `--cmake-dir`。 |
+| pytest 验收缺少用例或统计 | 保留终端的简短测试报告。若项目启用了 `-qq`，可改为 `-q`。参数化用例应使用稳定的 ID。 |
 | 缺密钥、401、404 或限流 | 检查当前 shell 的密钥、端点和模型 ID。限流或服务端暂时故障最多重试两次，仍失败时查看记录，服务恢复后再继续。 |
 | 本地有改动或任务中断 | 先用 `git status --short` 和 `autodev show ID --diff` 核对。新任务可用 `--worktree`，已有任务用 `resume ID`。 |
 

@@ -7,7 +7,6 @@ from autodev.state import AgentState, Phase
 from autodev.tools.base import ToolResult
 from autodev.tools.registry import default_tools
 
-
 VERIFY = ["ctest", "--output-on-failure"]
 FINISH = {"action": "finish", "status": "success", "summary": "Fixed both files"}
 

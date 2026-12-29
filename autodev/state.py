@@ -1,7 +1,7 @@
 from enum import Enum
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field
 
 
 class Phase(str, Enum):
@@ -19,8 +19,10 @@ class CommandResult(BaseModel):
     stderr: str = ""
     exit_code: int | None = Field(default=None, strict=True)
     timed_out: bool = Field(default=False, strict=True)
-    # Only populated for long CTest logs. Never included in model observations.
-    ctest_cases: list[tuple[str, str]] | None = None
+    # Collected before truncation, independently of the text sent to the model.
+    test_cases: list[tuple[str, str]] | None = Field(
+        default=None, validation_alias=AliasChoices("test_cases", "ctest_cases"),
+    )
 
     @property
     def succeeded(self) -> bool:

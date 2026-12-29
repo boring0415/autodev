@@ -11,7 +11,7 @@ from ..feedback import primary_diagnostics
 from ..privacy import api_key, check_public, child_env
 from ..state import CommandResult as DockerResult
 from ..storage import open_regular
-from ..verification import CTEST_COMMAND, CTestInventory
+from ..verification import CTEST_COMMAND, PYTEST_VERIFY, SuiteInventory
 from ..workspace import ToolContext
 
 
@@ -62,7 +62,7 @@ def _check_inputs(root: Path, inputs: dict[str, os.stat_result]) -> None:
             raise ValueError(f"{name} changed during the sandbox command. Review your changes and recheck.")
 
 
-def _capture(stream: IO[bytes], inventory: CTestInventory | None = None) -> str:
+def _capture(stream: IO[bytes], inventory: SuiteInventory | None = None) -> str:
     # Drain both pipes even after the limit so a verbose child cannot deadlock.
     limit = 16 * 1024
     tail = b""
@@ -164,7 +164,11 @@ class DockerRunner:
             if created.returncode:
                 return DockerResult(stderr=created.stderr.strip() or "Docker could not create the sandbox",
                                     exit_code=125)
-            inventory = CTestInventory() if argv[-1].endswith(CTEST_COMMAND) else None
+            inventory = None
+            if argv[-1].endswith(CTEST_COMMAND):
+                inventory = SuiteInventory("CTest")
+            elif argv[-1] == PYTEST_VERIFY:
+                inventory = SuiteInventory("pytest")
             return DockerRunner._start(name, timeout, inventory)
         except subprocess.TimeoutExpired:
             cleanup = _remove(name)
@@ -175,7 +179,7 @@ class DockerRunner:
             raise
 
     @staticmethod
-    def _start(name: str, timeout: int, inventory: CTestInventory | None = None) -> DockerResult:
+    def _start(name: str, timeout: int, inventory: SuiteInventory | None = None) -> DockerResult:
         with subprocess.Popen(["docker", "start", "--attach", name],
                               stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, env=child_env(),
                               stderr=subprocess.PIPE) as process, ThreadPoolExecutor(2) as readers:
@@ -197,6 +201,8 @@ class DockerRunner:
             cleanup = _remove(name) if timed_out or process.returncode else ""
             errors = [stderr.result(), f"command timed out after {timeout}s" if timed_out else "", cleanup]
             text = stdout.result()
-            cases = inventory.entries if inventory and "... output truncated ..." in text else None
-            return DockerResult(stdout=text, stderr="\n".join(filter(None, errors)), ctest_cases=cases,
+            cases = None
+            if inventory and (inventory.suite == "pytest" or "... output truncated ..." in text):
+                cases = inventory.entries
+            return DockerResult(stdout=text, stderr="\n".join(filter(None, errors)), test_cases=cases,
                                 exit_code=None if timed_out else process.returncode, timed_out=timed_out)

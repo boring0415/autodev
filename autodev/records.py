@@ -119,8 +119,8 @@ class RunRecord(BaseModel):
             if command := state[key]:
                 command["stdout"] = redact_test_output(self.suite, command["stdout"])
                 command["stderr"] = redact(command["stderr"])
-                if command.get("ctest_cases"):
-                    command["ctest_cases"] = [(redact(name), status) for name, status in command["ctest_cases"]]
+                if command.get("test_cases"):
+                    command["test_cases"] = [(redact(name), status) for name, status in command["test_cases"]]
         # Publish the checkpoint after the evidence it describes.
         atomic_write(self.directory / "run.json", json.dumps(data, ensure_ascii=False) + "\n")
 

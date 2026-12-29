@@ -4,8 +4,8 @@
 
 ```mermaid
 flowchart TD
-    A[选择项目和本机配置] --> B[检查 Git、模型配置和本地镜像 ID]
-    B --> C[锁定目标工作树并收集文件概览]
+    A[选择项目和本机配置] --> B[锁定目标工作树，检查 Git、模型与镜像]
+    B --> C[确定验收命令，收集文件概览]
     C --> D[自动测试套件先运行基线]
     D --> E[向模型提供任务、计划、最近观察和失败诊断]
     E --> F{单个 JSON 动作}
@@ -33,7 +33,7 @@ flowchart TD
 | [tools/registry.py](autodev/tools/registry.py)、[sandbox/docker_runner.py](autodev/sandbox/docker_runner.py) | 注册七个工具，通过 `ToolResult` 返回结果。所有构建和测试命令都交给独立的 Docker 容器。 |
 | [verification.py](autodev/verification.py) | 检查测试文件与注册规则，解析 CTest 或 pytest 结果，与原项目的基线比较。 |
 | [records.py](autodev/records.py)、[storage.py](autodev/storage.py)、[review.py](autodev/review.py) | 工作树互斥、检查点和证据文件、任务查询、补丁导出。 |
-| [logging.py](autodev/logging.py)、[privacy.py](autodev/privacy.py) | 写入 JSONL 事件，过滤终端控制字符，处理已配置的模型密钥和子进程环境。 |
+| [json_io.py](autodev/json_io.py)、[logging.py](autodev/logging.py)、[privacy.py](autodev/privacy.py) | 校验 JSON，写入事件，过滤终端控制字符，处理已配置的模型密钥和子进程环境。 |
 
 ### 预检与工作树
 
@@ -63,12 +63,14 @@ flowchart TD
 1. 从本地镜像名称解析出固定 ID。自动识别的 CTest 或 pytest 在编辑前先运行一次。原项目编译失败时，用后续首次实际运行的套件补充比较依据。
 2. `finish/success` 要求存在实际改动。模型自己的 `run_command` 只产生诊断信息。系统重新取源码快照，在新容器中运行预先选定的命令。最后一个模型回合也可以提交验收。
 3. 通过要求工具返回可信结果、没有超时、退出码为 0，且通过相应的套件检查。自动 CMake 验证依次执行 `cmake -S … -B /tmp/autodev-build`、`cmake --build /tmp/autodev-build` 和 `ctest --test-dir /tmp/autodev-build --output-on-failure --no-tests=error`。CTest 校验总数、逐项结果和原有用例名称，跳过或替换原先实际执行的测试会被拒绝。长输出会单独收集最多 10,000 个用例、512 KiB 名称，清单不完整时拒绝通过。
-4. 自动 pytest 命令为 `python -m pytest --color=no`，要求汇总中至少有一个通过，且通过数不低于基线通过与失败数之和。这里比较数量，无法识别所有同数替换。显式 `--verify-command` 与内置根目录 CMake 或 pytest 命令完全一致时保留相应检查。其他自定义命令由用户定义退出语义。
+4. 自动 pytest 命令为 `python -m pytest --color=no -rfEp`。系统在截断日志前，从简短报告中收集通过和失败的用例标识，沿用 CTest 的存储上限。原先执行过的用例必须逐项通过，总数还要符合汇总。参数化测试需要稳定的标识。缺少统计或清单不完整时，系统不会判为通过。
 5. 失败后返回 `REFLECT`。新增编辑使上次结果失效。相同失败版本在本轮内会被识别。若验证超时或退出码为 125（常见于 Docker 创建失败），模型可以明确提交同一份修改再检查一次。连续两次遇到这类故障就停止，保留修改供审阅。普通编译或测试失败仍需修改后才能重新验收。
+
+显式 `--verify-command` 与内置根目录 CMake 或 pytest 命令完全一致时保留相应检查。旧命令 `python -m pytest --color=no` 仅比较汇总数量。其他自定义命令由用户定义退出语义。
 
 既有测试文件、测试注册、目标源文件及 `set_tests_properties` 和 `set_property(TEST …)` 中的输出断言受保护。可以增加单独的回归测试和构建目标。新增测试应通过非零退出码表示失败，避免使用能跳过用例或覆盖退出状态的规则。这些检查依赖常见路径、命名和源码特征，无法完整解释动态生成的 CMake 代码，仍需审阅补丁。
 
-新增 pytest 配置也可能改变旧用例的发现范围。Agent 不能新建或改写 pytest 专用配置文件，也不能改变 `pyproject.toml` 的 `[tool.pytest]`、`tox.ini` 的 `[pytest]` 或 `setup.cfg` 的 `[tool:pytest]` 段。共享配置文件里的其他项目元数据仍可修改。
+新增 pytest 配置也可能改变旧用例的发现范围。Agent 不能新建或改写 `conftest.py` 和 pytest 专用配置文件，也不能改变 `pyproject.toml` 的 `[tool.pytest]`、`tox.ini` 的 `[pytest]` 或 `setup.cfg` 的 `[tool:pytest]` 段。共享配置文件里的其他项目元数据仍可修改。
 
 ### 容器与数据边界
 

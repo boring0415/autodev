@@ -40,8 +40,9 @@ def cmake_verify(source: str = ".") -> str:
 
 
 CMAKE_VERIFY = cmake_verify()
-PYTEST_VERIFY = "python -m pytest --color=no"
-BUILTIN_SUITES: dict[str, Suite] = {CMAKE_VERIFY: "CTest", PYTEST_VERIFY: "pytest"}
+_PYTEST_DEFAULT = "python -m pytest --color=no"
+PYTEST_VERIFY = _PYTEST_DEFAULT + " -rfEp"  # Include passed node IDs in the short test summary.
+BUILTIN_SUITES: dict[str, Suite] = {CMAKE_VERIFY: "CTest", PYTEST_VERIFY: "pytest", _PYTEST_DEFAULT: "pytest"}
 _TEST_DIRS = {"tests", "test", "spec", "specs", "__tests__"}
 _TEST_STEM = re.compile(r"(^|[._-])(tests?|spec)([._-]|$)")
 _TEST_MACRO = re.compile(
@@ -79,8 +80,7 @@ def _test_inputs(cmake: str) -> set[tuple[str, str]]:
 
 def _test_source(name: str, path: PurePosixPath, original: str) -> bool:
     stem = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", PurePosixPath(name).stem).casefold()
-    if (_TEST_DIRS.intersection(path.parts[:-1]) or _TEST_STEM.search(stem)
-            or path.name == "conftest.py"):
+    if _TEST_DIRS.intersection(path.parts[:-1]) or _TEST_STEM.search(stem):
         return True
     if path.suffix not in {".c", ".cpp", ".cc", ".cxx", ".hpp", ".h"}:
         return False
@@ -96,7 +96,7 @@ def protect_tests(name: str, original: str | None, content: str) -> None:
     """Protect conventional test sources, while allowing new tests and build targets."""
     path = PurePosixPath(name.casefold())
     # A new configuration can silently exclude a pre-existing test directory.
-    if path.name in PYTEST_FILES or (path.name in PYTEST_SHARED_FILES and
+    if path.name == "conftest.py" or path.name in PYTEST_FILES or (path.name in PYTEST_SHARED_FILES and
             pytest_settings(path.name, original or "") != pytest_settings(path.name, content)):
         raise ValueError("Preserve the project's pytest settings. Add tests in a separate test file.")
     if original is None:
@@ -118,10 +118,12 @@ _CASE = re.compile(
 )
 
 
-class CTestInventory:
+class SuiteInventory:
     """Keep names and outcomes before the sandbox trims the middle of a long log."""
 
-    def __init__(self) -> None:
+    def __init__(self, suite: Suite) -> None:
+        self.suite = suite
+        self._in_summary = False
         self.entries: list[tuple[str, str]] = []
         self._pending = b""
         self._remaining = 512 * 1024
@@ -131,25 +133,38 @@ class CTestInventory:
             return
         lines, _, last = (self._pending + chunk).rpartition(b"\n")
         self._pending = last[-16384:]
-        if b"Test " in lines:
-            for case in _CASE.finditer(lines.decode("utf-8", errors="replace")):
-                self._remaining -= len(case[1].encode("utf-8"))
-                if self._remaining < 0 or len(self.entries) >= 10_000:
-                    self._remaining = -1
-                    self.entries.clear()  # Never treat a partial inventory as a complete suite.
-                    return
-                self.entries.append((case[1], case[2]))
+        if self.suite == "pytest":
+            rows = self._pytest_rows(lines)
+        elif b"Test " in lines:
+            rows = _CASE.findall(lines.decode("utf-8", errors="replace"))
+        else:
+            return
+        for name, status in rows:
+            self._remaining -= len(name.encode("utf-8"))
+            if self._remaining < 0 or len(self.entries) >= 10_000:
+                self._remaining = -1
+                self.entries.clear()  # Never treat a partial inventory as a complete suite.
+                return
+            self.entries.append((name, status))
+
+    def _pytest_rows(self, lines: bytes):
+        for line in lines.splitlines():
+            if line.strip(b"= ") == b"short test summary info":
+                self._in_summary = True
+                self.entries.clear()
+            elif self._in_summary and line.startswith((b"PASSED ", b"FAILED ")):
+                yield line[7:].decode("utf-8", errors="replace"), "Passed" if line.startswith(b"P") else "Failed"
 
 
 def _cases(result: CommandResult) -> list[tuple[str, str]]:
-    cases = result.ctest_cases if result.ctest_cases is not None else _CASE.findall(result.stdout)
+    cases = result.test_cases if result.test_cases is not None else _CASE.findall(result.stdout)
     # CTest includes skipped tests in its total, but excludes explicitly disabled ones.
     return [(name, status) for name, status in cases if status != "Not Run (Disabled)"]
 
 
 def _partial_record(result: CommandResult) -> bool:
     """Only older records lack the streamed inventory when the middle of a log was trimmed."""
-    return result.ctest_cases is None and "... output truncated ..." in result.stdout
+    return result.test_cases is None and "... output truncated ..." in result.stdout
 
 
 def _last_summary(output: str) -> re.Match | None:
@@ -263,6 +278,20 @@ def redact_test_output(suite: Suite | None, output: str) -> str:
     return "\n".join(safe_line(line) for line in output.split("\n"))
 
 
+def _pytest_regression(baseline: CommandResult, passed: Counter[str]) -> str:
+    required = Counter()
+    for name, outcome in baseline.test_cases or []:
+        if outcome == "Failed" and name not in passed:
+            # pytest can append " - reason" after a failed node ID. Paths and
+            # parameter IDs may themselves contain " - ", so compare whole IDs.
+            name = next((name[:m.start()] for m in re.finditer(" - ", name)
+                         if name[:m.start()] in passed), name)
+        required[name] += 1
+    if lost := required - passed:
+        return "pytest lost or skipped existing tests: " + ", ".join(sorted(lost))[:500]
+    return ""
+
+
 def suite_problem(suite: Suite, candidate: CommandResult, baseline: CommandResult | None = None) -> str:
     if suite == "CTest":
         return ctest_problem(candidate, baseline)
@@ -272,9 +301,17 @@ def suite_problem(suite: Suite, candidate: CommandResult, baseline: CommandResul
         return "pytest did not report test counts. Check that the terminal summary is enabled."
     if not counts.get("passed") or any(counts.get(key) for key in ("failed", "error", "errors")):
         return "pytest must execute at least one passing test with no failures or errors."
+    # Older records and the original explicit command have only counts.
+    cases = candidate.test_cases
+    if cases is not None and (len(cases) != counts["passed"] or any(status != "Passed" for _, status in cases)):
+        return "pytest did not report a complete list of passing tests. Check the short test summary."
     if baseline:
         before = _PYTEST_COUNTS.findall(suite_summary(suite, baseline.stdout))
         required = sum(int(n) for n, status in before if status in ("passed", "failed"))
         if counts["passed"] < required:
             return f"pytest executed fewer tests: {counts['passed']} passed, expected at least {required}."
+        if baseline.test_cases is not None:
+            if len(baseline.test_cases) != required or cases is None:
+                return "The pytest case list was incomplete. Review the test configuration."
+            return _pytest_regression(baseline, Counter(name for name, _ in cases))
     return ""

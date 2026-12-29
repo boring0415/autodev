@@ -16,7 +16,7 @@ from autodev.tools.base import ToolResult
 from autodev.tools.registry import default_tools
 from autodev.verification import (
     CMAKE_VERIFY,
-    CTestInventory,
+    SuiteInventory,
     ctest_problem,
     redact_test_output,
     suite_problem,
@@ -84,9 +84,9 @@ def test_real_capture_retains_missing_test_in_middle_of_long_output():
         checks = [(f"test_{n:04}_案例", "Passed") for n in range(1000)]
         checks[500] = (label, status)
         result = ctest(*checks)
-        cases = CTestInventory()
+        cases = SuiteInventory("CTest")
         result.stdout = _capture(io.BytesIO((result.stdout + "\n").encode()), cases)
-        result.ctest_cases = cases.entries
+        result.test_cases = cases.entries
         assert len(cases.entries) == 1000 and label not in result.stdout
         assert label not in json.dumps(command_view(result), ensure_ascii=False)
         return result
@@ -129,6 +129,46 @@ def test_pytest_summary_with_default_output_and_preexisting_skips():
     assert not suite_problem("pytest", after, before)
 
 
+def test_same_pytest_counts_must_still_cover_previously_executed_cases():
+    failed = "case - a 中文/test_rates.py::test_rate[nested[1] - x]"
+    passing = "test_rates.py::test_happy"
+    baseline = CommandResult.model_validate({
+        "stdout": "1 failed, 1 passed, 1 skipped in 0.1s", "exit_code": 1,
+        "test_cases": [(failed + " - assert 'a - b' == 0", "Failed"), (passing, "Passed")],
+    })
+    fixed = CommandResult.model_validate({
+        "stdout": "2 passed, 1 skipped in 0.1s", "exit_code": 0,
+        "test_cases": [(passing, "Passed"), (failed, "Passed")],
+    })
+    assert not suite_problem("pytest", fixed, baseline)
+    swapped = fixed.model_copy(update={"test_cases": [(passing, "Passed"), ("test_other::new", "Passed")]})
+    assert failed in suite_problem("pytest", swapped, baseline)
+    assert suite_problem("pytest", fixed.model_copy(update={"test_cases": []}), baseline)
+    assert suite_problem("pytest", fixed, baseline.model_copy(update={"test_cases": []}))
+    assert suite_problem("pytest", fixed, baseline.model_copy(update={
+        "test_cases": [(passing, "Passed"), (passing, "Failed")],
+    }))
+
+
+def test_pytest_inventory_survives_long_output_and_ignores_failure_details_before_the_summary():
+    marker = "================ short test summary info ================\n"
+    tests = [f"tests/test_orders.py::test_rate[项目 {n:04}]" for n in range(900)]
+
+    def capture(names):
+        lines = ("PASSED sample output\n" + marker + "".join(f"PASSED {name}\n" for name in names)
+                 + "900 passed in 1.00s\n")
+        inventory = SuiteInventory("pytest")
+        stdout = _capture(io.BytesIO(lines.encode()), inventory)
+        assert len(inventory.entries) == 900 and tests[445] not in stdout
+        return CommandResult(exit_code=0, stdout=stdout, test_cases=inventory.entries)
+
+    before = capture(tests)
+    assert not suite_problem("pytest", before, before)
+    after = capture(tests[:445] + ["test_new.py::other"] + tests[446:])
+    assert tests[445] in suite_problem("pytest", after, before)
+    assert tests[445] not in json.dumps(command_view(before), ensure_ascii=False)
+
+
 def test_pytest_rejects_conflicting_or_unrecognized_outcomes():
     for invalid in ("1 failed, 0 failed", "1 errors, 0 errors", "1 test failed", "1 subtests failed"):
         assert suite_problem("pytest", CommandResult(stdout=f"1 passed, {invalid} in 0.02s", exit_code=0))
@@ -149,7 +189,7 @@ def test_placeholders_keep_structured_counts_without_exposing_test_names_or_diag
 
 def test_ctest_capture_handles_split_unicode_lines_and_enforces_a_bound():
     case = "1/1 Test #1: 中文 ....   Passed   0.01 sec\n".encode()
-    inventory = CTestInventory()
+    inventory = SuiteInventory("CTest")
     for byte in case:
         inventory.feed(bytes([byte]))
     assert inventory.entries == [("中文", "Passed")]
@@ -159,7 +199,7 @@ def test_ctest_capture_handles_split_unicode_lines_and_enforces_a_bound():
         inventory.feed(case * 200)
     assert len(inventory.entries) <= 10_000
     test = ctest(("only", "Passed"))
-    test.ctest_cases = inventory.entries
+    test.test_cases = inventory.entries
     assert ctest_problem(test)
 
 
@@ -279,6 +319,7 @@ def test_shared_ini_metadata_may_change_but_discovery_rules_cannot(tmp_path, fil
 
 @pytest.mark.parametrize(("filename", "settings"), [
     ("pytest.ini", ""), (".pytest.ini", "[pytest]\n"), ("pytest.toml", "[pytest]\n"),
+    ("conftest.py", 'collect_ignore = ["spec"]\n'), ("src/conftest.py", "def pytest_ignore_collect(): pass\n"),
     ("pyproject.toml", '[tool.pytest.ini_options]\ntestpaths=["tests"]\n'),
     ("setup.cfg", "[tool:pytest]\ntestpaths=tests\n"), ("tox.ini", "[pytest]\ntestpaths=tests\n"),
 ])

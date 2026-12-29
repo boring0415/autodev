@@ -142,7 +142,9 @@ def test_cmake_dir_is_one_shell_argument(make_repo):
             verification(repo, Project(cmake_dir=invalid))
 
 
-@pytest.mark.parametrize(("command", "suite"), [(CMAKE_VERIFY, "CTest"), (PYTEST_VERIFY, "pytest")])
+@pytest.mark.parametrize(("command", "suite"), [
+    (CMAKE_VERIFY, "CTest"), (PYTEST_VERIFY, "pytest"), ("python -m pytest --color=no", "pytest"),
+])
 def test_explicit_builtin_command_still_requires_test_evidence(make_repo, cli_home, monkeypatch, command, suite):
     repo = make_repo({"source": "original"})
     monkeypatch.chdir(repo)
@@ -157,7 +159,7 @@ def test_pytest_requires_an_explicit_image_and_real_marker(make_repo):
     repo = make_repo({"pyproject.toml": "[tool.pytest.ini_options]\n", "tests/test_a.py": "pass"})
     with pytest.raises(ValueError, match="pytest"):
         verification(repo, Project())
-    assert verification(repo, Project(image="python-tests")) == ("python -m pytest --color=no", "pytest")
+    assert verification(repo, Project(image="python-tests")) == ("python -m pytest --color=no -rfEp", "pytest")
     unknown = make_repo({"pyproject.toml": "# [tool.pytest] is not configured\n"}, "unknown")
     with pytest.raises(ValueError, match="--verify-command"):
         verification(unknown, Project())

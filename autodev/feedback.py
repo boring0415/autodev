@@ -168,7 +168,7 @@ def recent_observations(history: list[dict[str, Any]], task: str = "") -> list[d
                 entry["error"] = ""
             else:
                 output = {key: shorten(redact(value), 2500) if isinstance(value, str) else value
-                          for key, value in output.items() if key != "ctest_cases"}
+                          for key, value in output.items() if key != "test_cases"}
         elif isinstance(output, list):
             output, metadata = _preview_list(name, output, task, path, changed)
             entry.update(metadata)

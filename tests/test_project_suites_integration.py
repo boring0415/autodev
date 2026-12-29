@@ -85,3 +85,22 @@ def test_pytest_without_config_preserves_original_tests_and_runs_an_added_case(m
     assert result["suite"] == "pytest" and result["test_summary"] == "3 passed"
     assert (repo / "tests/test_fees.py").read_text() == original
     assert not (repo / ".pytest_cache").exists() and not (repo / "__pycache__").exists()
+
+
+def test_pytest_rejects_same_count_when_a_supported_unit_disappears(make_repo, repair):
+    source = 'SUPPORTED = ["s", "ms"]\n\ndef factor(unit):\n    return 100 if unit == "s" else 1\n'
+    tests = ('import pytest\nfrom units import SUPPORTED, factor\n'
+             '@pytest.mark.parametrize("unit", SUPPORTED)\n'
+             'def test_factor(unit): assert factor(unit) == {"ms": 1, "tick": 1, "s": 1000}[unit]\n')
+    repo = make_repo({"units.py": source, "tests/test_units.py": tests, "pytest.ini": "[pytest]\naddopts = -q\n"})
+    result, views = repair(repo, "autodev-pytest-sandbox:latest", [
+        tool("read_file", "units.py"),
+        tool("replace_text", "units.py", old='["s", "ms"]', new='["tick", "ms"]'), SUBMIT,
+        tool("read_file", "units.py"), tool("edit_file", "units.py", content=source.replace("100 ", "1000 ")),
+        SUBMIT,
+    ])
+    assert views[3]["test_result"]["exit_code"] == 0
+    assert "test_factor[s]" in views[3]["verification_issue"]
+    assert result["verification_runs"] == 2 and result["test_summary"] == "2 passed"
+    assert (repo / "tests/test_units.py").read_text() == tests
+    assert (repo / "units.py").read_text() == source.replace("100 ", "1000 ")
