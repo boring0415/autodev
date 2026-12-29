@@ -4,8 +4,10 @@ import hashlib
 import json
 import re
 import time
+from contextlib import suppress
 from datetime import datetime
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from pydantic import BaseModel, Field
 
@@ -80,9 +82,16 @@ class RunRecord(BaseModel):
             self.files = files
         if log := _verification_log(self.state, independent):
             self._save_evidence("verification.txt", redact(log))
-        if self.status != "running":
-            atomic_write(self.directory / "summary.txt", self.summary() + "\n")
-        self._write_checkpoint()
+        if self.status == "running":
+            self._write_checkpoint()
+            return
+        # Reserve space for the human report first, but publish it only when its
+        # checkpoint exists. A failed final save must never leave a success report.
+        with TemporaryDirectory(dir=self.directory) as staging:
+            summary = Path(staging) / "summary.txt"
+            atomic_write(summary, self.summary() + "\n")
+            self._write_checkpoint()
+            summary.replace(self.directory / summary.name)
 
     def save_failed_checkpoint(self, agent: Agent) -> bool:
         """If an artifact could not be written, preserve the exact edit set for safe recovery."""
@@ -95,6 +104,8 @@ class RunRecord(BaseModel):
             self._write_checkpoint()
         except OSError:
             return False
+        with suppress(OSError):
+            atomic_write(self.directory / "summary.txt", self.summary() + "\n")
         return True
 
     def _write_checkpoint(self) -> None:

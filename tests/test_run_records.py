@@ -545,6 +545,31 @@ def test_json_distinguishes_stale_checkpoint_from_saved_failure(project, monkeyp
     assert response["model_turns"] == 0 and "may be stale" in response["summary"]
 
 
+@pytest.mark.parametrize("recovery", [True, False])
+def test_success_report_is_not_published_ahead_of_the_final_checkpoint(project, monkeypatch, recovery):
+    repo, cli, actions, _, checks = project
+    actions.extend([READ, EDIT, FINISH])
+    checks.append(CommandResult(exit_code=0))
+
+    def refuse_final(path, text):
+        if path.name == "run.json":
+            status = json.loads(text)["state"]["final_status"]
+            if status == "verified" or (not recovery and status == "failed"):
+                raise OSError("disk full")
+        atomic_write(path, text)
+
+    monkeypatch.setattr("autodev.records.atomic_write", refuse_final)
+    response = json.loads(cli("run", "fix", "--verify-command", "check", "--json", code=1))
+    assert not response["verified"] and "disk full" in response["summary"]
+    directory, = run_directories()
+    report = directory / "summary.txt"
+    assert "Task completed" not in cli("show")
+    assert not report.exists() or "Task completed" not in report.read_text()
+    if recovery:
+        assert "disk full" in report.read_text() and "Task failed" in report.read_text()
+    assert (repo / "source.txt").read_text() == "candidate\n"
+
+
 def test_verified_checkpoint_survives_a_key_matching_ctest_syntax(project, monkeypatch):
     _, cli, actions, _, _ = project
     monkeypatch.setenv("LLM_API_KEY", "tests")
