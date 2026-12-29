@@ -69,7 +69,7 @@ def recent_observations(history: list[dict[str, Any]]) -> list[dict]:
                 shown_read = True
         elif name == "run_command" and isinstance(output, dict):
             # The full current verification has its own field in the request.
-            if call["phase"] == Phase.VERIFY:
+            if call["phase"] in (Phase.VERIFY, Phase.ANALYZE):
                 output = {"exit_code": output.get("exit_code"), "timed_out": output.get("timed_out", False)}
                 entry["error"] = ""
             else:

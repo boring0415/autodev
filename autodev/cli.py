@@ -2,10 +2,9 @@
 
 import argparse
 import os
-from pathlib import Path
-import re
 import subprocess
 import sys
+from pathlib import Path
 from uuid import uuid4
 
 from . import __version__
@@ -14,13 +13,9 @@ from .logging import display_text
 from .providers.openai_compatible import OpenAICompatibleProvider
 from .state import AgentState, Phase
 from .tools.registry import default_tools
-
+from .verification import CMAKE_VERIFY, ctest_summary
 
 DEFAULT_IMAGE = "autodev-cpp-sandbox:latest"
-CMAKE_VERIFY = (
-    "cmake -S . -B /tmp/autodev-build && cmake --build /tmp/autodev-build && "
-    "ctest --test-dir /tmp/autodev-build --output-on-failure --no-tests=error"
-)
 MODEL_SETTINGS = ("LLM_BASE_URL", "LLM_MODEL", "LLM_API_KEY")
 
 
@@ -99,15 +94,23 @@ def report(agent: Agent, directory: Path, verify_command: str) -> int:
     verification = "no result for the current edits"
     if test is not None:
         verification = "timed out" if test.timed_out else f"exit {test.exit_code}"
-    checks = [call["result"] for call in state.tool_history if call.get("phase") == Phase.VERIFY]
-    if checks:
+    if state.verification_issue:
+        verification += " rejected: " + state.verification_issue
+    checks = [call for call in state.tool_history if call.get("phase") == Phase.VERIFY]
+    if checks or state.baseline_result:
         with (directory / "verification.txt").open("w", encoding="utf-8") as log:
-            for number, result in enumerate(checks, 1):
+            if state.baseline_result:
+                baseline = state.baseline_result
+                print(f"Baseline: exit {baseline.exit_code}", baseline.stdout, baseline.stderr, sep="\n", file=log)
+            for number, call in enumerate(checks, 1):
+                result = call["result"]
                 command = result["output"] or {}
                 print(f"Verification {number}: exit {command.get('exit_code')}, "
                       f"timed out: {command.get('timed_out', False)}", file=log)
                 print(command.get("stdout", ""), command.get("stderr") or result["error"] or "",
                       sep="\n", file=log)
+                if call.get("verification_issue"):
+                    print("Rejected:", call["verification_issue"], file=log)
     phase = state.failure_phase or state.current_phase
     lines = [
         "Task completed" if verified else f"Task failed during {phase.value}",
@@ -116,10 +119,11 @@ def report(agent: Agent, directory: Path, verify_command: str) -> int:
         f"Verification: {verification} ({state.verification_runs} system runs)",
         f"Files modified ({len(paths)}): {', '.join(paths) or '(none)'}",
     ]
-    if test:
-        counts = re.findall(r"^\d+% tests passed, \d+ tests failed out of \d+\s*$", test.stdout, re.MULTILINE)
-        if counts:
-            lines.append("CTest: " + counts[-1].strip())
+    if state.baseline_result:
+        lines.append("Before edits: " + (ctest_summary(state.baseline_result.stdout)
+                                         or f"exit {state.baseline_result.exit_code}"))
+    if test and (counts := ctest_summary(test.stdout)):
+        lines.append("CTest: " + counts)
     if not verified and paths:
         lines.append("Unfinished changes remain in the working tree for review.")
     summary = "\n".join(lines)

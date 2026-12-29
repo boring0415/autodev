@@ -1,0 +1,117 @@
+"""The fixed command must still exercise the project's existing tests."""
+
+import json
+
+import pytest
+
+from autodev.agent import Agent
+from autodev.state import AgentState, CommandResult, Phase
+from autodev.tools.base import ToolResult
+from autodev.tools.registry import default_tools
+from autodev.verification import CMAKE_VERIFY, ctest_problem
+from autodev.workspace import ToolContext
+
+
+def ctest(*cases):
+    failures = sum(status == "Failed" for _, status in cases)
+    count = len(cases)
+    lines = [
+        f"{n}/{count} Test #{n}: {name} .........{'   ' if status == 'Passed' else '***'}{status}  0.01 sec"
+        for n, (name, status) in enumerate(cases, 1)
+    ]
+    lines.append(f"{int(100 * (1 - failures / max(count, 1)))}% tests passed, "
+                 f"{failures} tests failed out of {count}")
+    return CommandResult(stdout="\n".join(lines), exit_code=8 if failures else 0)
+
+
+@pytest.mark.parametrize("candidate", [
+    ctest(), ctest(("only", "Skipped")), CommandResult(stdout="looks good", exit_code=0),
+    ctest(("a", "Failed")), ctest(("a", "Passed")),
+    ctest(("a", "Passed"), ("unrelated", "Passed")),
+    ctest(("a", "Passed"), ("b", "Skipped"), ("unrelated", "Passed")),
+])
+def test_reject_missing_skipped_and_replaced_tests(candidate):
+    baseline = ctest(("a", "Passed"), ("b", "Failed"))
+    assert ctest_problem(candidate, baseline)
+
+
+def test_allow_new_tests_and_existing_skips():
+    baseline = ctest(("a: with spaces", "Failed"), ("optional", "Skipped"))
+    candidate = ctest(("new", "Passed"), ("optional", "Skipped"), ("a: with spaces", "Passed"))
+    assert not ctest_problem(candidate, baseline)
+    assert not ctest_problem(candidate, CommandResult(exit_code=2, stderr="compilation failed"))
+
+
+def test_truncated_output_does_not_require_every_individual_name():
+    baseline = ctest(("a", "Passed"), ("b", "Failed"), ("c", "Passed"))
+    candidate = ctest(("a", "Passed"), ("b", "Passed"), ("c", "Passed"))
+    lines = candidate.stdout.splitlines()
+    lines[1] = "... output truncated ..."
+    candidate.stdout = "\n".join(lines)
+    assert not ctest_problem(candidate, baseline)
+
+
+@pytest.mark.parametrize(("path", "content"), [
+    ("tests/unit/math.cpp", "assert(answer == 42);"),
+    ("lib/math_test.cc", "int main() { return 1; }"),
+    ("src/test_math.py", "assert actual == expected"),
+    ("core/math.spec.ts", "expect(42).toBe(42)"),
+    ("suite.cpp", "TEST_F(MathFixture, positive) { EXPECT_EQ(42, result); }"),
+    ("conftest.py", "def pytest_collection_modifyitems(): ..."),
+    ("CMakeLists.txt", "enable_testing()\nadd_test(NAME check COMMAND app)"),
+])
+def test_existing_tests_cannot_be_replaced_or_emptied(tmp_path, path, content):
+    file = tmp_path / path
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(content)
+    context = ToolContext(tmp_path)
+    assert context.read(path) == content
+    for name, args in [("edit_file", {"content": ""}), ("replace_text", {"old": content, "new": "pass"})]:
+        result = default_tools()[name].run(context, path=path, **args)
+        assert not result.ok and "test" in result.error.lower()
+        assert file.read_text() == content and context.diff() == ""
+
+
+def test_additive_tests_are_allowed_but_skip_rules_are_not(tmp_path):
+    cmake = tmp_path / "CMakeLists.txt"
+    cmake.write_text("enable_testing()\nadd_test(NAME old COMMAND app)\n")
+    context = ToolContext(tmp_path)
+    config = context.read("CMakeLists.txt")
+    context.edit("tests/new.cpp", "draft")
+    context.replace("tests/new.cpp", "draft", "regression case")
+    context.edit("CMakeLists.txt", config + "add_test(NAME new COMMAND check)\n")
+    with pytest.raises(ValueError, match="test"):
+        context.edit("CMakeLists.txt", config + "set_tests_properties(old PROPERTIES DISABLED TRUE)\n")
+    assert "NAME new" in cmake.read_text()
+
+
+def test_cmake_agent_compares_baseline_even_when_the_candidate_returns_zero(tmp_path):
+    source = tmp_path / "src.cpp"
+    source.write_text("bug")
+    actions = iter([
+        {"action": "tool", "tool": "read_file", "arguments": {"path": "src.cpp"}},
+        {"action": "tool", "tool": "replace_text", "arguments": {"path": "src.cpp", "old": "bug", "new": "fix"}},
+        {"action": "finish", "status": "success", "summary": "all good"},
+    ])
+    views = []
+
+    class Script:
+        def generate(self, messages):
+            views.append(json.loads(messages[-1]["content"]))
+            return json.dumps(next(actions))
+
+    class Runner:
+        def run(self, context, *, command, timeout):
+            assert command == ["sh", "-lc", CMAKE_VERIFY]
+            result = (ctest(("normal", "Passed"), ("edge case", "Failed"))
+                      if source.read_text() == "bug" else ctest(("normal", "Passed")))
+            return ToolResult(ok=result.exit_code == 0, output=result.model_dump())
+
+    state = AgentState(task="fix", repository_path=str(tmp_path), max_iterations=3)
+    tools = default_tools()
+    tools["run_command"] = Runner()
+    Agent(state, Script(), tools, verify_command=["sh", "-lc", CMAKE_VERIFY]).run()
+    assert state.failure_phase == Phase.VERIFY and not state.verification_passed
+    assert state.verification_runs == 1 and state.test_result.exit_code == 0
+    assert "CTest" in state.verification_issue and "edge case" in state.summary
+    assert views[0]["baseline"]["exit_code"] == 8

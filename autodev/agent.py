@@ -13,6 +13,7 @@ from .logging import JsonlLogger, display_text
 from .providers import LLMProvider, ProviderError
 from .state import AgentState, CommandResult, Phase
 from .tools.base import Tool, ToolContext, ToolResult
+from .verification import CMAKE_VERIFY, ctest_problem, ctest_summary
 
 TOOL_INPUTS = {
     "list_files": {},
@@ -62,12 +63,13 @@ class Agent:
     def __init__(self, state: AgentState, provider: LLMProvider | None = None,
                  tools: dict[str, Tool] | None = None, log_path: Path | None = None,
                  verify_command: list[str] | None = None, *,
-                 progress: Callable[[str], None] | None = None):
+                 progress: Callable[[str], None] | None = None, compare_ctest: bool = False):
         self.state = state
         self.provider = provider
         self.tools = tools or {}
         self.context = ToolContext(repository_root=Path(state.repository_path))
         self.verify_command = verify_command
+        self.compare_ctest = compare_ctest or bool(verify_command and verify_command[-1] == CMAKE_VERIFY)
         self.progress = progress
         self.feedback = ""
         self._actions: list[str] = []
@@ -90,7 +92,8 @@ class Agent:
             else:
                 if "list_files" in self.tools:
                     self._call_tool("list_files", {})
-                self._run_turns(self.provider)
+                if not self.compare_ctest or self._baseline():
+                    self._run_turns(self.provider)
         except (OSError, ProviderError) as exc:
             self._fail(str(exc))
         except KeyboardInterrupt:
@@ -104,6 +107,26 @@ class Agent:
         except OSError as exc:
             self._fail(f"Could not record the outcome: {exc}")
         return state
+
+    def _baseline(self) -> bool:
+        state = self.state
+        if state.baseline_result is None:
+            self._event("baseline_start", "Building and running CTest before edits")
+            result = self._call_tool("run_command", {"command": self.verify_command, "timeout": 120})
+            state.baseline_result = self._command_result(result)
+            if not state.baseline_result:
+                self._fail(result.error or "Could not run the CMake baseline.", Phase.VERIFY)
+                return False
+        baseline = state.baseline_result
+        if baseline.timed_out or baseline.exit_code in (None, 125, 126, 127):
+            reason = "Baseline timed out." if baseline.timed_out else "Check Docker and the CMake toolchain."
+            self._fail(reason + " " + diagnosis(baseline), Phase.VERIFY)
+            return False
+        summary = ctest_summary(baseline.stdout) or f"build/test exit {baseline.exit_code}"
+        self._event("baseline", "Before edits: " + summary, exit_code=baseline.exit_code)
+        if baseline.exit_code:
+            self.feedback = "Diagnose this pre-existing failure: " + diagnosis(baseline)
+        return True
 
     def _run_turns(self, provider: LLMProvider) -> None:
         state = self.state
@@ -155,7 +178,10 @@ class Agent:
             "plan": state.plan, "modified_files": state.modified_files,
             "tool_history": recent_observations(state.tool_history), "feedback": self.feedback,
             "test_result": command_view(state.test_result) if state.test_result else None,
+            "verification_issue": state.verification_issue,
         }
+        if state.baseline_result and not state.modified_files:
+            view["baseline"] = command_view(state.baseline_result)
         return [{"role": "system", "content": INSTRUCTIONS + "\nAvailable tools: " + json.dumps(specs)},
                 {"role": "user", "content": json.dumps(view, ensure_ascii=False)}]
 
@@ -218,6 +244,7 @@ class Agent:
             self._actions.clear()
             state.modified_files = self.context.changed_files()
             state.test_result = None
+            state.verification_issue = ""
             state.verification_passed = False
         self._event("tool_call", "OK" if result.ok else (result.error or "Tool failed.")[:300],
                     tool=name, ok=result.ok)
@@ -239,9 +266,15 @@ class Agent:
         result = self._call_tool("run_command", {"command": self.verify_command, "timeout": 120})
         test = state.test_result = state.last_command_result = self._command_result(result)
         state.verification_passed = bool(result.ok and test and test.exit_code == 0 and not test.timed_out)
+        if state.verification_passed and test and self.compare_ctest:
+            state.verification_issue = ctest_problem(test, state.baseline_result)
+            state.verification_passed = not state.verification_issue
         outcome = f"exit {test.exit_code}" if test else "no result"
         if test and test.timed_out:
             outcome = "timed out"
+        if state.verification_issue:
+            state.tool_history[-1]["verification_issue"] = state.verification_issue
+            outcome += " rejected: " + state.verification_issue
         self._event("verification", f"Verification {outcome}",
                     exit_code=test.exit_code if test else None, timed_out=test.timed_out if test else None)
         if state.verification_passed:
@@ -250,7 +283,9 @@ class Agent:
             state.summary = display_text(summary, limit=2000) or "Verification command passed."
         else:
             state.current_phase = Phase.REFLECT
-            if test and test.timed_out:
+            if state.verification_issue:
+                self.feedback = state.verification_issue
+            elif test and test.timed_out:
                 self.feedback = "Verification timed out."
             elif test and test.exit_code is not None:
                 self.feedback = f"Verification exited {test.exit_code}. " + diagnosis(test)

@@ -10,7 +10,7 @@ from pathlib import Path
 from autodev.agent import Agent
 from autodev.cli import CMAKE_VERIFY
 from autodev.sandbox.docker_runner import DockerRunner
-from autodev.state import AgentState, Phase
+from autodev.state import AgentState, CommandResult, Phase
 from autodev.tools.registry import default_tools
 
 
@@ -122,7 +122,8 @@ def repair(directory: Path) -> None:
     if status or any((repo / f).read_bytes() != (BENCHMARK / f).read_bytes() for f in SOURCE_FILES):
         raise RuntimeError("Resume requires the unchanged benchmark created by --prepare-only")
 
-    state = AgentState(task=TASK, repository_path=str(repo), max_iterations=8)
+    state = AgentState(task=TASK, repository_path=str(repo), max_iterations=8,
+                       baseline_result=CommandResult(**baseline))
     result = Agent(state, ScriptedProvider(), default_tools(), directory / "run.jsonl", VERIFY).run()
     save_json(directory / "agent-state.json", result.model_dump())
     diff = subprocess.check_output(["git", "diff", "--no-ext-diff"], cwd=repo)

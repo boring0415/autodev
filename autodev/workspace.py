@@ -9,6 +9,7 @@ import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path, PureWindowsPath
 
+from .verification import protect_tests
 
 MAX_TEXT = 128 * 1024
 MAX_VIEW = 12_000
@@ -211,6 +212,7 @@ class ToolContext:
             raise ValueError("content must be UTF-8 text up to 128 KiB")
         if old is None and target.exists():
             raise ValueError(f"read_file {name} before editing it")
+        protect_tests(name, self._original.get(name, old), content)
         if name not in self._original and self._tracked is not None:
             status = _git(self.repository_root, "--literal-pathspecs", "status", "--porcelain",
                           "--untracked-files=all", "--", name)

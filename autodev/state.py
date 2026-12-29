@@ -32,7 +32,9 @@ class AgentState(BaseModel):
     modified_files: list[str] = Field(default_factory=list)
     tool_history: list[dict[str, Any]] = Field(default_factory=list)
     last_command_result: CommandResult | None = None
+    baseline_result: CommandResult | None = None
     test_result: CommandResult | None = None
+    verification_issue: str = ""
     verification_runs: int = 0
     verification_passed: bool = False
     final_status: str = "pending"
