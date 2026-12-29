@@ -5,6 +5,7 @@ import re
 from pathlib import Path
 from typing import Any
 
+from .privacy import redact
 from .state import CommandResult, Phase
 
 _DIAGNOSTIC = re.compile(
@@ -32,14 +33,14 @@ def recorded_arguments(arguments: dict) -> dict:
 
 def diagnosis(result: CommandResult) -> str:
     """Favor the first actionable diagnostic over build-system cleanup messages."""
-    output = result.stderr + "\n" + result.stdout
+    output = redact(result.stderr + "\n" + result.stdout)
     lines = [line.strip() for line in output.splitlines() if _DIAGNOSTIC.search(line)]
     return ("\n".join(lines[:5]) or output.strip()[-800:])[:800]
 
 
 def command_view(result: CommandResult) -> dict:
     return {"exit_code": result.exit_code, "timed_out": result.timed_out,
-            "stdout": shorten(result.stdout, 4000), "stderr": shorten(result.stderr, 4000)}
+            "stdout": shorten(redact(result.stdout), 4000), "stderr": shorten(redact(result.stderr), 4000)}
 
 
 def _preview(rows: list, budget: int = 5500) -> list:
@@ -86,7 +87,7 @@ def recent_observations(history: list[dict[str, Any]], task: str = "") -> list[d
     for call in reversed(history[-6:]):
         name, args, result = call["tool"], call["arguments"], call["result"]
         output = result["output"]
-        entry = {"ok": result["ok"], "error": (result["error"] or "")[:1000]}
+        entry = {"ok": result["ok"], "error": redact(result["error"] or "")[:1000]}
         path = args.get("path")
         if name == "read_file" and result["ok"] and isinstance(path, str):
             if Path(path).as_posix() in changed:
@@ -101,7 +102,7 @@ def recent_observations(history: list[dict[str, Any]], task: str = "") -> list[d
                 output = {"exit_code": output.get("exit_code"), "timed_out": output.get("timed_out", False)}
                 entry["error"] = ""
             else:
-                output = {key: shorten(value, 2500) if isinstance(value, str) else value
+                output = {key: shorten(redact(value), 2500) if isinstance(value, str) else value
                           for key, value in output.items() if key != "ctest_cases"}
         elif isinstance(output, list):
             rows = _preview(output)

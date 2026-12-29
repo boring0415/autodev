@@ -15,6 +15,7 @@ from .demo import demo
 from .diagnostics import check_image, doctor
 from .feedback import diagnosis
 from .logging import display_text, terminal_text
+from .privacy import check_public
 from .records import RunRecord, select_run
 from .repository import (
     add_worktree,
@@ -135,6 +136,7 @@ def run(args: argparse.Namespace) -> int:
     image = project.image or DEFAULT_IMAGE
     if not task.strip() or budget < 1:
         raise ValueError("Provide a task and a positive --max-iterations.")
+    check_public((task, str(source), str(repo), parent.verify_command if parent else None), "the task or project")
 
     def progress(message: str) -> None:
         if not args.json:

@@ -1,13 +1,9 @@
 import json
-import os
 import time
 from pathlib import Path
 from typing import Any
 
-
-def redact(message: str) -> str:
-    secret = os.environ.get("LLM_API_KEY", "").strip()
-    return message.replace(secret, "[redacted]") if secret else message
+from .privacy import redact
 
 
 def terminal_text(value: str) -> str:

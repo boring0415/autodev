@@ -7,10 +7,12 @@ import os
 import stat
 import sys
 import tempfile
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
 from pathlib import Path, PureWindowsPath
 
+from .privacy import check_public
 from .repository import changes, git, head, output
 from .state import FileChange
 from .verification import protect_tests
@@ -43,7 +45,9 @@ def _text(path: Path) -> str:
         data = stream.read(MAX_TEXT + 1)
     if len(data) > MAX_TEXT or b"\0" in data:
         raise ValueError("expected a UTF-8 text file up to 128 KiB")
-    return data.decode("utf-8")
+    text = data.decode("utf-8")
+    check_public(text, "this source file")
+    return text
 
 
 def _line_endings(content: str, original: str | None) -> str:
@@ -88,6 +92,7 @@ class ToolContext:
     def _parts(relative_path: str) -> tuple[str, ...]:
         if not isinstance(relative_path, str) or not relative_path:
             raise ValueError("path must be a relative file name")
+        check_public(relative_path, "file paths")
         portable = PureWindowsPath(relative_path)
         parts = Path(relative_path).parts
         if (not parts or portable.anchor or ".." in portable.parts
@@ -139,6 +144,14 @@ class ToolContext:
             except ValueError:
                 continue
         return sorted(visible)
+
+    def search_sources(self, path: str | None, pattern: str | None) -> Iterator[tuple[str, str]]:
+        """Share the text and credential limits of read_file without granting write access."""
+        for name in self.files(path, pattern):
+            try:
+                yield name, _text(self.safe_path(name))
+            except (OSError, ValueError):
+                continue
 
     def _target(self, path: str) -> tuple[Path, str]:
         target = self.safe_path(path)
@@ -273,6 +286,7 @@ class ToolContext:
             content = _line_endings(content, old)
         if not isinstance(content, str) or "\0" in content or len(content.encode("utf-8")) > MAX_TEXT:
             raise ValueError("content must be UTF-8 text up to 128 KiB")
+        check_public(content, "the proposed file contents")
         if old is None and target.exists():
             raise ValueError(f"read_file {name} before editing it")
         protect_tests(name, self._original.get(name, old), content)

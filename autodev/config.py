@@ -7,6 +7,7 @@ from pathlib import Path
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
+from .privacy import api_key, check_public
 from .providers.openai_compatible import OpenAICompatibleProvider, chat_endpoint
 from .storage import atomic_write, home, private_directory, read_data
 from .verification import (
@@ -36,6 +37,7 @@ class Project(BaseModel):
 
     @model_validator(mode="after")
     def validate_project(self) -> "Project":
+        check_public((self.image, self.cmake_dir, self.verify_command), "project settings")
         if self.verify_command is not None and self.cmake_dir is not None:
             raise ValueError("Choose --verify-command or --cmake-dir, not both.")
         if self.image is not None and (not self.image or self.image.startswith("-")
@@ -48,7 +50,8 @@ class Project(BaseModel):
 
 
 class Settings(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
+    model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True,
+                              protected_namespaces=("model_validate", "model_dump"))
 
     base_url: str | None = None
     model: str | None = None
@@ -73,9 +76,7 @@ class Settings(BaseModel):
         if not 1 <= self.model_timeout <= 600:
             raise ValueError("Use a --model-timeout between 1 and 600 seconds.")
         text = self.model_dump_json(indent=2, exclude_none=True) + "\n"
-        key = os.environ.get("LLM_API_KEY", "").strip()
-        if len(key) >= 8 and key in text:
-            raise ValueError("Remove the API key from settings. Use LLM_API_KEY only in the environment.")
+        check_public(self.model_dump(), "settings")
         atomic_write(private_directory(home()) / "config.json", text)
 
     def project(self, repo: Path, **overrides) -> Project:
@@ -96,7 +97,8 @@ class Settings(BaseModel):
                  on_retry: Callable[[str], None] | None = None) -> OpenAICompatibleProvider:
         base = os.environ.get("LLM_BASE_URL", self.base_url or "").strip()
         model = os.environ.get("LLM_MODEL", self.model or "").strip()
-        key = os.environ.get("LLM_API_KEY", "").strip()
+        key = api_key()
+        check_public((base, model), "the model endpoint or ID")
         if base:
             chat_endpoint(base)
         missing = [name for name, value in (("LLM_BASE_URL", base), ("LLM_MODEL", model), ("LLM_API_KEY", key))

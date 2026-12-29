@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from subprocess import TimeoutExpired
 
 from ..sandbox.docker_runner import DockerRunner
-from ..workspace import MAX_TEXT, ToolContext
+from ..workspace import ToolContext
 from .base import Tool, ToolResult
 
 
@@ -20,24 +20,17 @@ def search_code(ctx: ToolContext, *, query: str, path: str | None = None,
     if not isinstance(query, str) or not query:
         raise ValueError("query must be non-empty text")
     matches = []
-    for name in ctx.files(path, pattern):
-        try:
-            with ctx.safe_path(name).open("rb") as stream:
-                data = stream.read(MAX_TEXT + 1)
-            if len(data) > MAX_TEXT or b"\0" in data:
-                continue
-            for number, line in enumerate(data.decode("utf-8").split("\n"), 1):
-                if (column := line.find(query)) >= 0:
-                    text = line.rstrip("\r")
-                    start = max(0, min(column - 120, len(text) - 512))
-                    match = {"path": name, "line": number, "text": text[start:start + 512]}
-                    if len(text) > 512:
-                        match.update(column=column + 1, truncated=True)
-                    matches.append(match)
-                    if len(matches) == 100:
-                        return ToolResult(True, matches)
-        except (OSError, ValueError):
-            continue
+    for name, contents in ctx.search_sources(path, pattern):
+        for number, line in enumerate(contents.split("\n"), 1):
+            if (column := line.find(query)) >= 0:
+                text = line.rstrip("\r")
+                start = max(0, min(column - 120, len(text) - 512))
+                match = {"path": name, "line": number, "text": text[start:start + 512]}
+                if len(text) > 512:
+                    match.update(column=column + 1, truncated=True)
+                matches.append(match)
+                if len(matches) == 100:
+                    return ToolResult(True, matches)
     return ToolResult(True, matches)
 
 

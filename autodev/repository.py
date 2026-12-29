@@ -4,6 +4,8 @@ import os
 import subprocess
 from pathlib import Path
 
+from .privacy import child_env
+
 _GIT_PATHS = {"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY"}
 
 
@@ -12,7 +14,7 @@ def git(repo: Path, *args: str, timeout: int = 20) -> subprocess.CompletedProces
         return subprocess.run(
             ["git", "--no-optional-locks", "-c", "core.fsmonitor=false", *args],
             cwd=repo, capture_output=True, timeout=timeout, check=False,
-            env={key: value for key, value in os.environ.items() if key not in _GIT_PATHS},
+            env={key: value for key, value in child_env().items() if key not in _GIT_PATHS},
         )
     except FileNotFoundError as exc:
         raise ValueError("Install Git and ensure git is on PATH.") from exc

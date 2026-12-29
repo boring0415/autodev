@@ -7,12 +7,13 @@ from pathlib import Path
 
 from .config import DEFAULT_IMAGE, MissingModelSettings, Settings, verification
 from .logging import terminal_text
+from .privacy import check_public, child_env
 from .repository import clean_repository, repository_root
 
 
 def checked(command: list[str]) -> str:
     try:
-        result = subprocess.run(command, capture_output=True, text=True, check=False,
+        result = subprocess.run(command, capture_output=True, text=True, check=False, env=child_env(),
                                 encoding="utf-8", errors="replace", timeout=20)
     except FileNotFoundError as exc:
         raise ValueError(f"Install {command[0]} and ensure it is on PATH.") from exc
@@ -24,6 +25,7 @@ def checked(command: list[str]) -> str:
 
 
 def check_image(image: str) -> str:
+    check_public(image, "the Docker image name")
     if not image or image.startswith("-") or any(c.isspace() for c in image):
         raise ValueError("Provide a Docker image name.")
     try:

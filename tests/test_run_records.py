@@ -248,3 +248,34 @@ def test_isolated_preflight_failure_has_no_extra_checkout(project, monkeypatch):
     monkeypatch.delenv("LLM_API_KEY")
     assert "LLM_API_KEY" in cli("run", "fix", "--worktree", "--verify-command", "check", code=1)
     assert worktrees() == initial and not run_directories()
+
+
+def test_credential_in_task_or_verification_is_rejected_before_work(project):
+    repo, cli, actions, views, _ = project
+    for args in (("run", "fix " + KEY, "--verify-command", "check"),
+                 ("run", "fix", "--verify-command", "echo " + KEY),
+                 ("init", "--verify-command", "echo " + KEY)):
+        assert "API key" in cli(*args, code=1)
+    assert not run_directories() and not views and not actions
+    assert (repo / "source.txt").read_text() == "original\n"
+
+
+def test_echoed_credentials_do_not_reach_model_context_json_edits_or_commands(project):
+    repo, cli, actions, views, checks = project
+    actions.extend([{"action": "plan", "items": ["private " + KEY]}, READ,
+                    tool("edit_file", path="source.txt", content=KEY),
+                    tool("run_command", command=["echo", KEY]), EDIT, FINISH,
+                    {"action": "finish", "status": "failure", "summary": "failed " + KEY}])
+    checks.append(CommandResult(exit_code=1, stderr="error: " + KEY, stdout="echo " + KEY))
+    result = json.loads(cli("run", "fix", "--json", "--verify-command", "check", code=1))
+    assert result["plan"] == ["private [redacted]"]
+    assert (repo / "source.txt").read_text() == "candidate\n"
+    assert "API key" in views[3]["feedback"] and "API key" in views[4]["feedback"]
+    assert "[redacted]" in views[-1]["test_result"]["stderr"]
+    assert KEY not in json.dumps(views)
+    assert not checks and not actions
+    for entry in Path(result["directory"]).iterdir():
+        assert KEY.encode() not in entry.read_bytes()
+    cli("show", "--verification")
+    cli("show", "--json")
+    cli("history", "--json")

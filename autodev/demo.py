@@ -13,6 +13,7 @@ from .agent import Agent
 from .config import DEFAULT_IMAGE
 from .diagnostics import check_image
 from .logging import terminal_text
+from .privacy import child_env
 from .records import RunRecord
 from .repository import clean_repository, git, output
 from .sandbox.docker_runner import DockerRunner
@@ -182,7 +183,7 @@ def demo(build: bool, prepare_only: Path | None = None) -> int:
         try:
             with (assets() / "Dockerfile.sandbox.cpp").open("rb") as recipe:
                 subprocess.run(["docker", "build", "--tag", DEFAULT_IMAGE, "-"], stdin=recipe,
-                               check=True, timeout=900)
+                               check=True, timeout=900, env=child_env())
         except (subprocess.SubprocessError, FileNotFoundError) as exc:
             raise ValueError("Sandbox build failed. Check Docker with docker info and review the build output.") from exc
     image = check_image(DEFAULT_IMAGE)

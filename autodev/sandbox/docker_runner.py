@@ -8,6 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import IO
 
+from ..privacy import api_key, check_public, child_env
 from ..state import CommandResult as DockerResult
 from ..verification import CTEST_COMMAND, CTestInventory
 from ..workspace import ToolContext
@@ -16,6 +17,7 @@ from ..workspace import ToolContext
 def _snapshot(context: ToolContext, destination: Path) -> None:
     """Publish only ordinary, visible files into the container's read-only input."""
     remaining = 128 * 1024**2
+    key = api_key().encode("utf-8")
     names = context.files()
     if len(names) > 10000:
         raise ValueError("sandbox snapshot exceeds 10,000 files")
@@ -30,9 +32,15 @@ def _snapshot(context: ToolContext, destination: Path) -> None:
             remaining -= info.st_size
             if remaining < 0:
                 raise ValueError("sandbox snapshot exceeds 128 MiB")
+            suffix = b""
             for chunk in iter(lambda: stream.read(65536), b""):
                 if copy.tell() + len(chunk) > info.st_size:
                     raise ValueError(f"file changed during snapshot: {name}")
+                if len(key) >= 8:
+                    combined = suffix + chunk
+                    if key in combined:
+                        raise ValueError(f"Remove the API key from {name} before running Docker.")
+                    suffix = combined[1 - len(key):]
                 copy.write(chunk)
             if copy.tell() != info.st_size:
                 raise ValueError(f"file changed during snapshot: {name}")
@@ -61,7 +69,7 @@ def _capture(stream: IO[bytes], inventory: CTestInventory | None = None) -> str:
 
 def _remove(name: str) -> str:
     try:
-        cleanup = subprocess.run(["docker", "rm", "-f", name], capture_output=True,
+        cleanup = subprocess.run(["docker", "rm", "-f", name], capture_output=True, env=child_env(),
                                  timeout=10, text=True, errors="replace")
     except (OSError, subprocess.TimeoutExpired) as exc:
         return f"container cleanup failed for {name}: {exc}"
@@ -88,6 +96,7 @@ class DockerRunner:
 
         name = f"autodev-{uuid.uuid4().hex}"
         try:
+            check_public((command, self.image), "the sandbox command or image")
             with tempfile.TemporaryDirectory(prefix="autodev-input-") as directory:
                 source = Path(directory) / "src"
                 source.mkdir(mode=0o755)
@@ -112,7 +121,7 @@ class DockerRunner:
         # On slow storage, preparing an image layer can outlast a short command timeout.
         # Wait for a named container so timeout cleanup cannot race its creation.
         try:
-            created = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=60,
+            created = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=60, env=child_env(),
                                      text=True, errors="replace", check=False)
             if created.returncode:
                 return DockerResult(stderr=created.stderr.strip() or "Docker could not create the sandbox",
@@ -130,7 +139,7 @@ class DockerRunner:
     @staticmethod
     def _start(name: str, timeout: int, inventory: CTestInventory | None = None) -> DockerResult:
         with subprocess.Popen(["docker", "start", "--attach", name],
-                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, env=child_env(),
                               stderr=subprocess.PIPE) as process, ThreadPoolExecutor(2) as readers:
             assert process.stdout is not None and process.stderr is not None
             stdout = readers.submit(_capture, process.stdout, inventory)

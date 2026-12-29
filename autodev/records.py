@@ -7,7 +7,8 @@ from pathlib import Path
 from pydantic import BaseModel, Field
 
 from .agent import Agent
-from .logging import display_text, redact
+from .logging import display_text
+from .privacy import redact
 from .providers.openai_compatible import Usage
 from .state import AgentState, FileChange, Phase
 from .storage import atomic_write, home, read_data, run_active
@@ -50,6 +51,7 @@ class RunRecord(BaseModel):
         state = data["state"]
         state["plan"] = [redact(item) for item in state["plan"]]
         state["task"] = redact(state["task"])
+        state["verification_issue"] = redact(state["verification_issue"])
         for key in ("baseline_result", "first_suite_result", "test_result"):
             if command := state[key]:
                 for field in ("stdout", "stderr"):

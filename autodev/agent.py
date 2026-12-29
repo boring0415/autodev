@@ -10,6 +10,7 @@ from typing import Any
 
 from .feedback import command_view, diagnosis, recent_observations, recorded_arguments
 from .logging import JsonlLogger, display_text
+from .privacy import check_public, redact
 from .providers import LLMProvider, ProviderError
 from .state import AgentState, CommandResult, Phase
 from .tools.base import Tool, ToolContext, ToolResult
@@ -185,7 +186,7 @@ class Agent:
             "task": state.task, "current_phase": state.current_phase.value,
             "verification_command": self.verify_command, "turns_remaining": state.max_iterations - state.iteration,
             "plan": state.plan, "modified_files": state.modified_files,
-            "tool_history": recent_observations(state.tool_history, state.task), "feedback": self.feedback,
+            "tool_history": recent_observations(state.tool_history, state.task), "feedback": redact(self.feedback),
             "test_result": command_view(state.test_result) if state.test_result else None,
             "verification_issue": state.verification_issue,
         }
@@ -203,7 +204,7 @@ class Agent:
                     not all(isinstance(item, str) and item.strip() and len(item) <= 1000 for item in items)):
                 raise ValueError("plan requires 1 to 24 short, non-empty strings.")
             state.current_phase = Phase.PLAN
-            state.plan = items
+            state.plan = [redact(item) for item in items]
             self.feedback = ""
             self._event("plan", "Plan: " + " / ".join(items)[:500])
         elif kind == "tool":
@@ -213,6 +214,7 @@ class Agent:
                 raise ValueError("A tool cannot select a terminal or unknown phase.")
             if not isinstance(name, str) or name not in self.tools or not isinstance(arguments, dict):
                 raise ValueError("Use an available tool name and a JSON arguments object.")
+            check_public(arguments, "tool arguments")
             executing = name in ("edit_file", "replace_text", "run_command")
             state.current_phase = Phase.EXECUTE if executing else Phase.ANALYZE
             result = self._call_tool(name, arguments)
@@ -281,7 +283,7 @@ class Agent:
         if self.suite and test:
             reference = state.first_suite_result or state.baseline_result
             if state.verification_passed:
-                state.verification_issue = suite_problem(self.suite, test, reference)
+                state.verification_issue = redact(suite_problem(self.suite, test, reference))
                 state.verification_passed = not state.verification_issue
             elif counts and reference and not suite_summary(self.suite, reference.stdout):
                 state.first_suite_result = test
