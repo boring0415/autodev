@@ -57,7 +57,9 @@ class RegisteredTool:
     def run(self, context: ToolContext, **arguments) -> ToolResult:
         try:
             return self.call(context, **arguments)
-        except (OSError, ValueError, TypeError, TimeoutExpired) as exc:
+        except OSError as exc:
+            return ToolResult(False, error=exc.strerror or "File operation failed.")
+        except (ValueError, TypeError, TimeoutExpired) as exc:
             return ToolResult(False, error=str(exc))
 
 

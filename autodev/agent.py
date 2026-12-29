@@ -31,6 +31,11 @@ TOOL_INPUTS = {
     "run_command": {"command": ["cmake", "--version"], "timeout": 30},
     "git_diff": {},
 }
+_ACTION_FIELDS = {
+    "tool": {"action", "tool", "arguments", "phase"},
+    "plan": {"action", "items"},
+    "finish": {"action", "status", "summary"},
+}
 INSTRUCTIONS = """Develop the user's task in their repository. Inspect relevant files, make a plan,
 then edit. list_files and search_code accept an optional file or directory path and an optional
 filename pattern such as "*parser*.cpp". Directory summaries count visible files. read_file accepts
@@ -65,6 +70,12 @@ def _parse_action(raw: str) -> dict:
         raise ValueError("Expected one JSON object.")
     # Do not let invalid Unicode or non-finite numbers poison later prompts or recorded state.
     json.dumps(action, ensure_ascii=False, allow_nan=False).encode("utf-8")
+    kind = action.get("action")
+    if not isinstance(kind, str) or kind not in _ACTION_FIELDS:
+        raise ValueError("Use a plan, tool or finish action.")
+    if action.keys() - _ACTION_FIELDS[kind]:
+        allowed = ", ".join(sorted(_ACTION_FIELDS[kind]))
+        raise ValueError(f"Return only one {kind} action with these fields: {allowed}.")
     return action
 
 
@@ -228,7 +239,7 @@ class Agent:
 
     def _apply(self, action: dict[str, Any]) -> None:
         state = self.state
-        kind = action.get("action")
+        kind = action["action"]
         if kind == "plan":
             if state.current_phase == Phase.PLAN:
                 raise ValueError("A plan is already recorded. Inspect code, apply an edit or submit your result.")
@@ -241,36 +252,55 @@ class Agent:
             self.feedback = ""
             self._event("plan", " / ".join(items)[:500])
         elif kind == "tool":
-            name = action.get("tool")
-            arguments = action.get("arguments", {})
-            if "phase" in action and action["phase"] not in ("ANALYZE", "PLAN", "EXECUTE", "REFLECT", "VERIFY"):
-                raise ValueError("A tool cannot select a terminal or unknown phase.")
-            if not isinstance(name, str) or name not in self.tools or not isinstance(arguments, dict):
-                raise ValueError("Use an available tool name and a JSON arguments object.")
-            check_public(arguments, "tool arguments")
-            executing = name in ("edit_file", "replace_text", "run_command")
-            state.current_phase = Phase.EXECUTE if executing else Phase.ANALYZE
-            result = self._call_tool(name, arguments)
-            self.feedback = "" if result.ok else (result.error or "Tool call failed.")[:1000]
-            if name == "run_command":
-                state.last_command_result = self._command_result(result)
-        elif kind == "finish":
-            summary = action.get("summary", "")
-            if not isinstance(summary, str):
-                raise ValueError("finish summary must be text.")
-            if action.get("status") == "failure":
-                self._fail(summary[:2000] or "Model reported failure.")
-            elif action.get("status") != "success":
-                raise ValueError("finish status must be success or failure.")
-            elif not self.context.changed_files():
-                raise ValueError("There are no recorded edits to verify.")
-            elif state.test_result is not None:
-                state.current_phase = Phase.REFLECT
-                raise ValueError("These edits failed verification. Address the failure with a new edit.")
-            else:
-                self._verify(summary[:2000])
+            self._use_tool(action)
         else:
-            raise ValueError("Use a plan, tool or finish action.")
+            self._submit(action)
+
+    def _use_tool(self, action: dict) -> None:
+        name = action.get("tool")
+        arguments = action.get("arguments", {})
+        if "phase" in action and action["phase"] not in ("ANALYZE", "PLAN", "EXECUTE", "REFLECT", "VERIFY"):
+            raise ValueError("A tool cannot select a terminal or unknown phase.")
+        if not isinstance(name, str) or name not in self.tools or not isinstance(arguments, dict):
+            raise ValueError("Use an available tool name and a JSON arguments object.")
+        check_public(arguments, "tool arguments")
+        executing = name in ("edit_file", "replace_text", "run_command")
+        self.state.current_phase = Phase.EXECUTE if executing else Phase.ANALYZE
+        result = self._call_tool(name, arguments)
+        self.feedback = "" if result.ok else (result.error or "Tool call failed.")[:1000]
+        if name == "run_command":
+            self.state.last_command_result = self._command_result(result)
+        elif not result.ok:
+            self._check_stalled_tool()
+
+    def _check_stalled_tool(self) -> None:
+        """Changing the edit body cannot fix repeated permission or path errors."""
+        def failure(call: dict) -> tuple:
+            return call["tool"], call["arguments"].get("path"), call["result"]["ok"], call["result"]["error"]
+
+        history = self.state.tool_history
+        if len(history) < 2 or failure(history[-2]) != failure(history[-1]):
+            return
+        if len(history) >= 3 and failure(history[-3]) == failure(history[-1]):
+            self._fail("Same tool error three times. " + self.feedback)
+        else:
+            self.feedback = "Repeated error. Inspect the source or change approach. " + self.feedback
+
+    def _submit(self, action: dict) -> None:
+        summary = action.get("summary", "")
+        if not isinstance(summary, str):
+            raise ValueError("finish summary must be text.")
+        if action.get("status") == "failure":
+            self._fail(summary[:2000] or "Model reported failure.")
+        elif action.get("status") != "success":
+            raise ValueError("finish status must be success or failure.")
+        elif not self.context.changed_files():
+            raise ValueError("There are no recorded edits to verify.")
+        elif self.state.test_result is not None:
+            self.state.current_phase = Phase.REFLECT
+            raise ValueError("These edits failed verification. Address the failure with a new edit.")
+        else:
+            self._verify(summary[:2000])
 
     def _call_tool(self, name: str, arguments: dict[str, Any]) -> ToolResult:
         state = self.state

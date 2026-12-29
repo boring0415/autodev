@@ -107,6 +107,38 @@ def test_bad_actions_cannot_mutate_or_poison_the_next_prompt(tmp_path, reply):
     json.dumps(views, ensure_ascii=False).encode("utf-8")
 
 
+def test_mixed_actions_are_rejected_before_writing_or_submitting(tmp_path):
+    edit = tool("edit_file", path="new.txt", content="actual edit")
+    state, views = play(tmp_path, [
+        {**edit, "status": "failure"}, edit, {**SUBMIT, "tool": "read_file"}, SUBMIT,
+    ], ToolResult(True, {"exit_code": 0}))
+    assert views[1]["modified_files"] == [] and "only one tool" in views[1]["feedback"]
+    assert "only one finish" in views[3]["feedback"]
+    assert state.verification_passed and state.iteration == 4 and state.verification_runs == 1
+
+
+def test_rewritten_edits_cannot_repeat_an_identical_permission_error_forever(tmp_path):
+    (tmp_path / "code.cpp").write_text("original")
+    edits = [tool("edit_file", path="code.cpp", content=f"candidate {i}") for i in range(10)]
+    state, views = play(tmp_path, edits)
+    assert state.iteration == 3 and not state.modified_files
+    assert "Repeated error" in views[2]["feedback"] and "read_file" in state.summary
+    assert (tmp_path / "code.cpp").read_text() == "original"
+
+
+def test_missing_files_and_a_corrected_read_can_still_recover(tmp_path):
+    (tmp_path / "source").write_text("old")
+    state, views = play(tmp_path, [
+        *[tool("read_file", path=f"missing{i}") for i in range(3)],
+        tool("edit_file", path="source", content="wrong"),
+        tool("edit_file", path="source", content="wrong again"),
+        tool("read_file", path="source"), tool("edit_file", path="source", content="fixed"), SUBMIT,
+    ], ToolResult(True, {"exit_code": 0}))
+    assert state.verification_passed
+    assert "missing0" in views[1]["feedback"] and str(tmp_path) not in json.dumps(views)
+    assert "Repeated error" in views[5]["feedback"]
+
+
 def test_search_context_is_structured_and_retains_the_first_diagnostic(tmp_path):
     (tmp_path / "lib.cpp").write_text(("return " + "x" * 500 + "\n") * 200)
     diagnostic = "src/lib.cpp:123:4: error: no matching function"

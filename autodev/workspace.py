@@ -168,6 +168,8 @@ class ToolContext:
 
     def _current(self, path: str) -> tuple[str, str]:
         target, name = self._target(path)
+        if not target.exists():
+            raise ValueError(f"{name} does not exist. Use list_files to locate the source.")
         contents = _text(target)
         if name in self._seen and self._seen[name] != contents:
             raise ValueError(f"concurrent change to {name}; start a new run after review")
