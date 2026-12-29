@@ -1,0 +1,18 @@
+cmake_minimum_required(VERSION 3.18)
+project(duration LANGUAGES CXX)
+
+add_library(duration src/duration.cpp src/units.cpp)
+target_include_directories(duration PUBLIC include)
+target_compile_features(duration PUBLIC cxx_std_17)
+
+enable_testing()
+add_executable(test_duration tests/test_duration.cpp)
+target_link_libraries(test_duration PRIVATE duration)
+add_test(NAME zero COMMAND test_duration 0m 0)
+add_test(NAME milliseconds COMMAND test_duration 42ms 42)
+add_test(NAME seconds COMMAND test_duration 15s 15000)
+add_test(NAME minutes COMMAND test_duration 2m 120000)
+add_test(NAME negative COMMAND test_duration -1m invalid)
+add_test(NAME unknown_unit COMMAND test_duration 9h invalid)
+add_test(NAME fraction COMMAND test_duration 1.5s invalid)
+add_test(NAME overflow COMMAND test_duration 9223372036854775807s invalid)

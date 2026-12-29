@@ -1,2 +1,5 @@
 include ARCHITECTURE.md .dockerignore .env.example
 include scripts/demo_cpp_bug.py tests/conftest.py
+include benchmarks/README.md benchmarks/cpp_duration_002/CMakeLists.txt
+include benchmarks/cpp_duration_002/include/*.hpp benchmarks/cpp_duration_002/src/*.hpp
+include benchmarks/cpp_duration_002/src/*.cpp benchmarks/cpp_duration_002/tests/*.cpp
