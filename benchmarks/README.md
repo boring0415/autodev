@@ -21,7 +21,7 @@ python -m pytest -q tests/test_cpp_sandbox_integration.py -k 'repairs_after or d
 
 ## 新增和保留回归测试
 
-[项目集成测试](../tests/test_project_suites_integration.py) 在临时目录建立另外三组工程，不需要模型密钥。在上面的 C++ 镜像和测试依赖就绪后执行以下命令。
+[项目集成测试](../tests/test_project_suites_integration.py) 另在临时目录创建 C++ 和 Python 工程，不需要模型密钥。在上面的 C++ 镜像和测试依赖就绪后执行以下命令。
 
 ```bash
 docker build -f Dockerfile.sandbox.pytest -t autodev-pytest-sandbox:latest .
@@ -29,5 +29,6 @@ python -m pytest -q tests/test_project_suites_integration.py
 ```
 
 - C++ 库可以编译，但起初没有注册用例。第一轮加入回归测试，确认错误实现会失败。第二轮修复减法函数，保留这条用例。
+- C++ 折扣计算触发 `assert`，CTest 报告进程中止。AutoDev 拦截了向测试目标添加 `NDEBUG` 的操作。把折扣由加法改成减法后，原断言通过。
 - Python 工程只有常规测试文件，没有 pytest 配置。起初 1 项失败、1 项通过。修复向上取整并新增边界用例后，3 项全部通过。
 - 另一个 Python 工程根据支持的单位生成参数化用例。第一次修改移除了秒，替换后仍有 2 项通过，pytest 退出码为 0。AutoDev 检测到原有的 `test_factor[s]` 消失，拒绝验收。恢复该单位并修正换算常量后，两个原始用例都通过。
