@@ -10,6 +10,7 @@ from pathlib import Path
 from pydantic import BaseModel, Field
 
 from .agent import Agent
+from .feedback import diagnosis
 from .logging import display_text
 from .privacy import redact
 from .providers.openai_compatible import Usage
@@ -144,34 +145,61 @@ class RunRecord(BaseModel):
             "source_repository": self.source_repository, "base_commit": self.base_commit,
             "model": self.model, "model_turns": state.llm_calls, "max_iterations": state.max_iterations,
             "usage": vars(self.usage), "started_at": state.started_at, "duration_seconds": self.elapsed,
-            "tool_calls": state.tool_calls, "activity": state.activity,
+            "tool_calls": state.tool_calls, "activity": state.activity if self.status == "running" else "",
             "plan": state.plan, "modified_files": state.modified_files,
             "verification_runs": state.verification_runs, "verified": self.verified, "suite": self.suite,
             "baseline_exit_code": baseline.exit_code if baseline else None,
             "baseline_summary": suite_summary(self.suite, baseline.stdout) if baseline else "",
             "test_summary": suite_summary(self.suite, current.stdout) if current else "",
-            "exit_code": state.test_result.exit_code if state.test_result else None,
-            "timed_out": state.test_result.timed_out if state.test_result else None,
+            "exit_code": current.exit_code if current else None, "timed_out": current.timed_out if current else None,
             "verification_issue": state.verification_issue, "verify_command": self.verify_command,
-            "image": self.image, "image_id": self.image_id, "summary": state.summary,
+            "image": self.image, "image_id": self.image_id, "summary": state.summary, "diagnostic": self.diagnostic(),
             "directory": str(self.directory),
         }
 
-    def summary(self) -> str:
+    def _usage_text(self) -> str:
+        state, usage = self.state, self.usage
+        label = "Scripted" if self.scripted else "Model"
+        turns = f"{label} turns: {state.llm_calls}/{state.max_iterations}"
+        if usage.requests:
+            turns += f" · {usage.requests} HTTP requests ({usage.retries} retries)"
+        if usage.reported_calls:
+            turns += f" · {usage.total_tokens} tokens reported for {usage.reported_calls} turns"
+        if (elapsed := self.elapsed) is not None:
+            turns += f" · {elapsed:.1f}s"
+        return turns
+
+    def diagnostic(self) -> str:
+        """Keep an actionable error when a model, interruption or provider supplied a generic reason."""
+        test = self.state.test_result
+        if not test or test.succeeded:
+            return ""
+        detail = display_text(diagnosis(test))
+        return detail if detail not in self.state.summary else ""
+
+    def _verification_lines(self) -> list[str]:
         state = self.state
-        phase = state.failure_phase or state.current_phase
         test = state.test_result
         verification = "no result for the current edits"
         if test:
             verification = "timed out" if test.timed_out else f"exit {test.exit_code}"
         if state.verification_issue:
             verification += " rejected: " + state.verification_issue
-        if self.status == "running":
-            status = f"Task in progress during {phase.value}"
-        elif self.status == "interrupted":
-            status = f"Task interrupted during {phase.value}"
-        else:
-            status = "Task completed" if self.verified else f"Task failed during {phase.value}"
+        lines = []
+        if baseline := state.baseline_result:
+            lines.append("Before edits: " + (suite_summary(self.suite, baseline.stdout) or f"exit {baseline.exit_code}"))
+        lines.append(f"Verification: {verification} ({state.verification_runs} system runs)")
+        if test and (counts := suite_summary(self.suite, test.stdout)):
+            lines.append(f"{self.suite}: {counts}")
+        if detail := self.diagnostic():
+            lines.append("Diagnostic: " + detail)
+        return lines
+
+    def summary(self) -> str:
+        state = self.state
+        phase = state.failure_phase or state.current_phase
+        label = {"running": "in progress", "interrupted": "interrupted"}.get(self.status, "failed")
+        status = "Task completed" if self.verified else f"Task {label} during {phase.value}"
         lines = [f"Run {state.run_id}", f"Task: {display_text(state.task)}", f"Repository: {state.repository_path}",
                  f"Verification command: {self.verify_command}"]
         if self.parent_id:
@@ -185,21 +213,8 @@ class RunRecord(BaseModel):
             lines.append("Plan: " + display_text(" / ".join(state.plan)))
         if state.summary:
             lines.append(f"{'Summary' if self.verified else 'Reason'}: {display_text(state.summary)}")
-        usage = self.usage
-        label = "Scripted" if self.scripted else "Model"
-        turns = f"{label} turns: {state.llm_calls}/{state.max_iterations}"
-        if usage.requests:
-            turns += f" · {usage.requests} HTTP requests ({usage.retries} retries)"
-        if usage.reported_calls:
-            turns += f" · {usage.total_tokens} tokens reported for {usage.reported_calls} turns"
-        if (elapsed := self.elapsed) is not None:
-            turns += f" · {elapsed:.1f}s"
-        lines.append(turns)
-        if baseline := state.baseline_result:
-            lines.append("Before edits: " + (suite_summary(self.suite, baseline.stdout) or f"exit {baseline.exit_code}"))
-        lines.append(f"Verification: {verification} ({state.verification_runs} system runs)")
-        if test and (counts := suite_summary(self.suite, test.stdout)):
-            lines.append(f"{self.suite}: {counts}")
+        lines.append(self._usage_text())
+        lines.extend(self._verification_lines())
         paths = state.modified_files
         lines.append(f"Files modified ({len(paths)}): {', '.join(paths) or '(none)'}")
         if not self.verified and paths:

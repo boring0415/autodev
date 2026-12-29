@@ -84,7 +84,9 @@ class Agent:
         self.tools = tools or {}
         self.context = ToolContext(repository_root=Path(state.repository_path))
         self.verify_command = verify_command
-        self.suite: Suite | None = BUILTIN_SUITES.get(verify_command[-1], suite) if verify_command else suite
+        self.suite: Suite | None = suite
+        if verify_command and verify_command[-1] in BUILTIN_SUITES:
+            self.suite = BUILTIN_SUITES[verify_command[-1]]
         self.progress = progress
         self.checkpoint = checkpoint
         self.feedback = ""

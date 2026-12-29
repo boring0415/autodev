@@ -118,6 +118,18 @@ def _file_overview(names: list[str], task: str, scope: str | None) -> tuple[list
     return _preview(ranked, 4300), directories
 
 
+def _preview_list(name: str, output: list, task: str, path: str | None) -> tuple[list, dict]:
+    rows = _preview(output)
+    metadata = {}
+    if len(rows) < len(output):
+        metadata.update(truncated=True, total=len(output))
+        if name == "list_files":
+            rows, metadata["directories"] = _file_overview(output, task, path)
+    if name == "search_code" and len(output) == 100:
+        metadata["match_limit"] = 100
+    return rows, metadata
+
+
 def recent_observations(history: list[dict[str, Any]], task: str = "") -> list[dict]:
     recent = []
     changed = set()
@@ -143,14 +155,8 @@ def recent_observations(history: list[dict[str, Any]], task: str = "") -> list[d
                 output = {key: shorten(redact(value), 2500) if isinstance(value, str) else value
                           for key, value in output.items() if key != "ctest_cases"}
         elif isinstance(output, list):
-            rows = _preview(output)
-            if len(rows) < len(output):
-                entry.update(truncated=True, total=len(output))
-                if name == "list_files":
-                    rows, entry["directories"] = _file_overview(output, task, path)
-            if name == "search_code" and len(output) == 100:
-                entry["match_limit"] = 100
-            output = rows
+            output, metadata = _preview_list(name, output, task, path)
+            entry.update(metadata)
         elif isinstance(output, str):
             output = shorten(output, 6000)
         entry["output"] = output

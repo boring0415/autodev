@@ -13,7 +13,6 @@ from .agent import Agent
 from .config import DEFAULT_IMAGE, Project, Settings, verification
 from .demo import demo
 from .diagnostics import check_image, doctor
-from .feedback import diagnosis
 from .logging import display_text, print_json, terminal_text
 from .privacy import check_public
 from .providers.openai_compatible import model_client
@@ -32,7 +31,7 @@ from .state import AgentState
 from .storage import home, private_directory, workspace_lock
 from .tools.registry import default_tools
 from .verification import CMAKE_VERIFY as CMAKE_VERIFY
-from .verification import suite_problem
+from .verification import Suite, suite_problem
 from .workspace import ToolContext
 
 
@@ -160,8 +159,6 @@ def report(record: RunRecord, agent: Agent, as_json: bool) -> int:
         print_json(details)
     else:
         print("\n" + terminal_text(record.summary()))
-        if record.state.test_result and not record.verified:
-            print(terminal_text(diagnosis(record.state.test_result)))
         if diff := agent.context.diff():
             print("Final diff:\n" + terminal_text(diff[:6000].rstrip()))
             if len(diff) > 6000 and stored and "final.diff" in record.evidence:
@@ -187,9 +184,19 @@ def _continue_run(agent: Agent, parent: RunRecord) -> None:
     if state.modified_files:
         state.baseline_result = parent.state.baseline_result
         state.first_suite_result = parent.state.first_suite_result
-    previous = diagnosis(parent.state.test_result) if parent.state.test_result else ""
+    detail = parent.state.verification_issue or parent.diagnostic()
     agent.feedback = ("Continue the prior task. Read current files before editing. "
-                      + display_text(parent.state.summary) + " " + previous)
+                      + display_text(parent.state.summary) + " " + detail)
+
+
+def _prepare_worktree(source: Path, repo: Path, project: Project) -> tuple[str, Suite | None]:
+    private_directory(repo.parent)
+    add_worktree(source, repo)
+    try:
+        return verification(clean_repository(repo), project)
+    except (OSError, ValueError, KeyboardInterrupt):
+        remove_unused_worktree(source, repo)
+        raise
 
 
 def run(args: argparse.Namespace) -> int:
@@ -228,23 +235,17 @@ def run(args: argparse.Namespace) -> int:
             print(terminal_text(message), flush=True)
 
     with workspace_lock(repo, run_id), model_client() as client:
-        check = (parent.verify_command, parent.suite) if parent else None
-        if not parent and not isolated:
-            clean_repository(repo)
-            check = verification(repo, project)
+        if parent:
+            check = parent.verify_command, parent.suite
+        elif isolated:
+            check = None  # Create a checkout only after the provider and image are available.
+        else:
+            check = verification(clean_repository(repo), project)
         provider = settings.provider(client, on_retry=progress)
         image_id = image_for_run(image, parent)
-        if isolated:
-            private_directory(repo.parent)
-            add_worktree(source, repo)
-            try:
-                clean_repository(repo)
-                check = verification(repo, project)
-            except (OSError, ValueError, KeyboardInterrupt):
-                remove_unused_worktree(source, repo)
-                raise
+        if check is None:
+            check = _prepare_worktree(source, repo, project)
             progress(f"Isolated at HEAD from {source}. Uncommitted changes are not included.")
-        assert check is not None
         verify, suite = check
         state = AgentState(task=task, repository_path=str(repo), max_iterations=budget, run_id=run_id)
         record = RunRecord(state=state, base_commit="", image=image, image_id=image_id,

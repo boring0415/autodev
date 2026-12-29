@@ -250,6 +250,20 @@ def test_cli_and_log_show_ranges_and_failures_but_not_private_queries(project):
     assert "Verification exit 2 · source.txt:1:2: error: missing value" in output
     log = (run_directories()[0] / "run.jsonl").read_text()
     assert "not-for-log" not in output + log and "edit-body" not in log
+    assert cli("show").count("source.txt:1:2: error: missing value") == 1
+
+
+def test_generic_model_failure_keeps_the_verifier_diagnostic_for_review_and_resume(project):
+    _, cli, actions, views, checks = project
+    error = "source.txt:42: error: missing initializer"
+    actions.extend([READ, EDIT, FINISH, {"action": "finish", "status": "failure", "summary": "unable to fix"}])
+    checks.append(CommandResult(exit_code=2, stderr=error))
+    saved = json.loads(cli("run", "fix", "--verify-command", "check", "--json", code=1))
+    assert saved["diagnostic"] == error and not saved["activity"]
+    assert cli("show").count(error) == 1
+    actions.append(ProviderError("temporary failure"))
+    cli("resume", code=1)
+    assert error in views[-1]["feedback"] and "unable to fix" in views[-1]["feedback"]
 
 
 def test_isolated_preflight_failure_has_no_extra_checkout(project, monkeypatch):

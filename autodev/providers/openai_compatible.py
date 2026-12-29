@@ -110,6 +110,11 @@ def _completion(response: httpx.Response, usage: Usage) -> str:
     if (body.get("error") or choice.get("error") or message.get("error")
             or reason in ("error", "failed", "aborted", "cancelled", "canceled")):
         raise ProviderError("Model service reported an unsuccessful completion. Check the service and model ID.")
+    return _message_text(message, reason)
+
+
+def _message_text(message: dict, reason: object) -> str:
+    """Accept plain text or text parts only. A partial reply is never an edit."""
     if reason in ("length", "max_tokens", "incomplete"):
         raise ProviderError("Model response was truncated. Use a larger output limit or a smaller task.")
     if reason == "content_filter" or message.get("refusal"):
