@@ -112,6 +112,30 @@ def test_newline_conversion_must_not_exceed_edit_limit(project):
     assert path.stat().st_size < 100
 
 
+def test_crlf_reply_for_lf_checkout_never_creates_an_empty_git_change(make_repo):
+    repo = make_repo({".gitattributes": "source text eol=lf\n", "source": "first\nsecond\n"})
+    context = ToolContext(repo)
+    assert context.read("source") == "first\nsecond\n"
+    with pytest.raises(ValueError, match="already"):
+        context.edit("source", "first\r\nsecond\r\n")
+    assert not context.changed_files() and not context.diff()
+    assert not subprocess.check_output(["git", "status", "--porcelain"], cwd=repo)
+    context.replace("source", "second\r\n", "third\r\nlast\r\n")
+    assert (repo / "source").read_bytes() == b"first\nthird\nlast\n"
+    assert "\r" not in context.diff()
+    subprocess.run(["git", "apply", "--reverse", "--check", "-"], cwd=repo,
+                   input=context.diff().encode(), check=True)
+
+
+def test_mixed_line_endings_are_not_reformatted_as_a_side_effect(tmp_path):
+    file = tmp_path / "mixed"
+    file.write_bytes(b"first\nsecond\r\nthird\n")
+    context = ToolContext(tmp_path)
+    context.read("mixed")
+    context.replace("mixed", "second", "changed")
+    assert file.read_bytes() == b"first\nchanged\r\nthird\n"
+
+
 def test_read_large_file_in_windows_and_edit_a_specific_line(tmp_path):
     text = "".join(f"int n{i} = {i};\n" for i in range(5000))
     (tmp_path / "large.cpp").write_text(text)

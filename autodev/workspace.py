@@ -52,7 +52,11 @@ def _text(path: Path) -> str:
 
 
 def _line_endings(content: str, original: str | None) -> str:
-    if original and "\r\n" in original and "\n" not in original.replace("\r\n", ""):
+    if not original or "\n" not in original:
+        return content
+    if "\r\n" not in original:
+        return content.replace("\r\n", "\n")
+    if "\n" not in original.replace("\r\n", ""):
         return content.replace("\r\n", "\n").replace("\n", "\r\n")
     return content
 
