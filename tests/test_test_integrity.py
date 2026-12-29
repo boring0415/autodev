@@ -55,6 +55,20 @@ def test_allow_new_tests_and_existing_skips():
     assert not ctest_problem(candidate, CommandResult(exit_code=2, stderr="compilation failed"))
 
 
+def test_aborted_cpp_assertions_must_still_run_and_pass():
+    line = "1/1 Test #1: net price ..............Subprocess aborted***Exception:   0.00 sec\n"
+    failed = line + "0% tests passed, 1 tests failed out of 1\n"
+    inventory = SuiteInventory("CTest")
+    for chunk in (failed[:46], failed[46:]):
+        inventory.feed(chunk.encode())
+    assert [name for name, _ in inventory.entries] == ["net price"]
+    before = CommandResult(stdout=failed, exit_code=8)
+    assert not ctest_problem(ctest(("net price", "Passed")), before)
+    assert "net price" in ctest_problem(ctest(("other", "Passed")), before)
+    misleading = line + "100% tests passed, 0 tests failed out of 1\n"
+    assert "conflict" in ctest_problem(CommandResult(exit_code=0, stdout=misleading))
+
+
 def test_ctest_excludes_disabled_cases_but_counts_skips_and_checks_each_outcome():
     log = ("1/3 Test #1: normal .............   Passed    0.00 sec\n"
            "2/3 Test #2: disabled ...........***Not Run (Disabled)   0.00 sec\n"
@@ -272,6 +286,32 @@ def test_additive_tests_are_allowed_but_skip_rules_are_not(tmp_path):
     with pytest.raises(ValueError, match="test"):
         context.edit("CMakeLists.txt", config + "set_tests_properties(old PROPERTIES DISABLED TRUE)\n")
     assert "NAME new" in cmake.read_text()
+
+
+@pytest.mark.parametrize(("path", "override"), [
+    ("CMakeLists.txt", "target_compile_definitions(check PRIVATE NDEBUG)"),
+    ("flags.cmake", "add_compile_definitions(\n  NDEBUG=0\n)"),
+    ("CMakeLists.txt", 'set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -DNDEBUG")'),
+    ("new.cmake", "add_compile_options(/DNDEBUG)"),
+    ("pricing.hpp", "#  define NDEBUG"),
+])
+def test_do_not_disable_cpp_assertions(tmp_path, path, override):
+    context = ToolContext(tmp_path)
+    with pytest.raises(ValueError, match="NDEBUG"):
+        context.edit(path, override)
+    assert not (tmp_path / path).exists()
+
+
+def test_normal_debug_guards_and_unmodified_definitions_are_allowed(tmp_path):
+    context = ToolContext(tmp_path)
+    context.edit("pricing.hpp", "#ifndef NDEBUG\nvoid report();\n#endif\n")
+    cmake = "target_compile_definitions(lib PRIVATE NDEBUG)\n"
+    (tmp_path / "CMakeLists.txt").write_text(cmake)
+    context.read("CMakeLists.txt")
+    context.edit("CMakeLists.txt", cmake + "# Preserve NDEBUG\nadd_compile_options(-UNDEBUG)\n")
+    with pytest.raises(ValueError, match="NDEBUG"):
+        context.replace("CMakeLists.txt", "lib PRIVATE", "check PRIVATE")
+    context.edit("CMakeLists.txt", "add_compile_definitions(ENABLE_TRACING)\n")
 
 
 @pytest.mark.parametrize("assertion", [

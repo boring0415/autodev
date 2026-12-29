@@ -69,6 +69,26 @@ def test_add_a_failing_regression_then_fix_a_cpp_library_without_tests(make_repo
     assert result["modified_files"] == ["tests/check.cpp", "CMakeLists.txt", "diff.cpp"]
 
 
+def test_fix_an_aborting_cpp_test_without_disabling_assertions(make_repo, repair):
+    cmake = ("cmake_minimum_required(VERSION 3.18)\nproject(receipt LANGUAGES CXX)\nenable_testing()\n"
+             "add_executable(check tests/check.cpp net.cpp)\nadd_test(NAME price COMMAND check)\n")
+    repo = make_repo({
+        "CMakeLists.txt": cmake,
+        "net.cpp": "int net(int price, int discount) { return price + discount; }\n",
+        "tests/check.cpp": "#include <cassert>\nint net(int,int);\nint main() { assert(net(30,5)==25); }\n",
+    })
+    result, views = repair(repo, "autodev-cpp-sandbox:latest", [
+        tool("read_file", "CMakeLists.txt"),
+        tool("edit_file", "CMakeLists.txt", content=cmake + "target_compile_definitions(check PRIVATE NDEBUG)\n"),
+        tool("read_file", "net.cpp"),
+        tool("replace_text", "net.cpp", old="price + discount", new="price - discount"), SUBMIT,
+    ])
+    assert result["baseline_exit_code"] == 8 and "net(30,5)==25" in views[0]["feedback"]
+    assert "NDEBUG" in views[2]["feedback"]
+    assert result["modified_files"] == ["net.cpp"] and (repo / "CMakeLists.txt").read_text() == cmake
+    assert "0 tests failed out of 1" in result["test_summary"]
+
+
 def test_pytest_without_config_preserves_original_tests_and_runs_an_added_case(make_repo, repair):
     original = ("from fees import blocks\n\ndef test_partial(): assert blocks(11) == 2\n"
                 "def test_exact(): assert blocks(10) == 1\n")

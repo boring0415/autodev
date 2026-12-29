@@ -68,7 +68,9 @@ flowchart TD
 
 显式 `--verify-command` 与内置根目录 CMake 或 pytest 命令完全一致时保留相应检查。旧命令 `python -m pytest --color=no` 仅比较汇总数量。其他自定义命令由用户定义退出语义。
 
-既有测试文件、测试注册、目标源文件及 `set_tests_properties` 和 `set_property(TEST …)` 中的输出断言受保护。可以增加单独的回归测试和构建目标。新增测试应通过非零退出码表示失败，避免使用能跳过用例或覆盖退出状态的规则。这些检查依赖常见路径、命名和源码特征，无法完整解释动态生成的 CMake 代码，仍需审阅补丁。
+既有测试文件、测试注册、目标源文件及 `set_tests_properties` 和 `set_property(TEST …)` 中的输出断言受保护。断言中止的 CTest 用例也必须在修复后通过。系统会拦截直接在 C/C++ 源码和 CMake 中新增的常见 `NDEBUG` 定义。
+
+可以增加单独的回归测试和构建目标。新增测试应通过非零退出码表示失败，避免使用能跳过用例或覆盖退出状态的规则。这些检查依赖常见路径、命名和源码特征，无法完整解释动态生成的 CMake 代码。请审阅补丁，尤其要留意构建类型和编译选项对断言的影响。
 
 新增 pytest 配置也可能改变旧用例的发现范围。Agent 不能新建或改写 `conftest.py` 和 pytest 专用配置文件，也不能改变 `pyproject.toml` 的 `[tool.pytest]`、`tox.ini` 的 `[pytest]` 或 `setup.cfg` 的 `[tool:pytest]` 段。共享配置文件里的其他项目元数据仍可修改。
 

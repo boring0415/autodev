@@ -44,6 +44,7 @@ _PYTEST_DEFAULT = "python -m pytest --color=no"
 PYTEST_VERIFY = _PYTEST_DEFAULT + " -rfEp"  # Include passed node IDs in the short test summary.
 BUILTIN_SUITES: dict[str, Suite] = {CMAKE_VERIFY: "CTest", PYTEST_VERIFY: "pytest", _PYTEST_DEFAULT: "pytest"}
 _TEST_DIRS = {"tests", "test", "spec", "specs", "__tests__"}
+_CPP_SUFFIXES = {".c", ".cpp", ".cc", ".cxx", ".hpp", ".h", ".hxx", ".hh", ".ipp"}
 _TEST_STEM = re.compile(r"(^|[._-])(tests?|spec)([._-]|$)")
 _TEST_MACRO = re.compile(
     r"^[ \t]*(?:TEST|TEST_F|TEST_P|TYPED_TEST|TYPED_TEST_P|TEST_CASE|BOOST_AUTO_TEST_CASE)\s*\(", re.M,
@@ -59,6 +60,20 @@ _OVERRIDE = re.compile(
     r"|\bBUILD_TESTING\s+(?:OFF|FALSE|0)\b", re.I,
 )
 _SOURCES = re.compile(r"^[ \t]*(?:add_executable|target_sources)\s*\((" + _CMAKE_ARGS + r")\)", re.I | re.M)
+_DEFINITIONS = re.compile(r"^[ \t]*(add|target)_compile_definitions\s*\((" + _CMAKE_ARGS + r")\)", re.I | re.M)
+
+
+def _disabled_assertions(content: str, cmake: bool) -> Counter[str]:
+    """NDEBUG can make a failing assertion test pass without exercising the implementation."""
+    if not cmake:
+        return Counter(re.findall(r"^[ \t]*#[ \t]*define[ \t]+(NDEBUG)\b", content, re.M))
+    code = re.sub(r"#[^\n]*", "", content)
+    flags = Counter(re.findall(r"[-/]D[ \t]*(NDEBUG)\b", code))
+    for kind, args in _DEFINITIONS.findall(code):
+        if re.search(r"\bNDEBUG\b", args):
+            target = args.split()[0] if kind.lower() == "target" else "*"
+            flags[target] += 1
+    return flags
 
 
 def _test_inputs(cmake: str) -> set[tuple[str, str]]:
@@ -82,7 +97,7 @@ def _test_source(name: str, path: PurePosixPath, original: str) -> bool:
     stem = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", PurePosixPath(name).stem).casefold()
     if _TEST_DIRS.intersection(path.parts[:-1]) or _TEST_STEM.search(stem):
         return True
-    if path.suffix not in {".c", ".cpp", ".cc", ".cxx", ".hpp", ".h"}:
+    if path.suffix not in _CPP_SUFFIXES:
         return False
     # Small C++ suites often use a table of inputs and expectations in an ordinary main.cpp.
     return bool(_TEST_MACRO.search(original) or (
@@ -99,9 +114,13 @@ def protect_tests(name: str, original: str | None, content: str) -> None:
     if path.name == "conftest.py" or path.name in PYTEST_FILES or (path.name in PYTEST_SHARED_FILES and
             pytest_settings(path.name, original or "") != pytest_settings(path.name, content)):
         raise ValueError("Preserve the project's pytest settings. Add tests in a separate test file.")
+    cmake = path.name == "cmakelists.txt" or path.suffix == ".cmake"
+    if "NDEBUG" in content and (cmake or path.suffix in _CPP_SUFFIXES):
+        if _disabled_assertions(content, cmake) - _disabled_assertions(original or "", cmake):
+            raise ValueError("Preserve test assertions. Do not define NDEBUG to disable them.")
     if original is None:
         return
-    if path.name == "cmakelists.txt" or path.suffix == ".cmake":
+    if cmake:
         if (Counter(_REGISTRATION.findall(original)) - Counter(_REGISTRATION.findall(content))
                 or Counter(_OVERRIDE.findall(content)) - Counter(_OVERRIDE.findall(original))
                 or _test_inputs(original) - _test_inputs(content)):
@@ -114,7 +133,8 @@ def protect_tests(name: str, original: str | None, content: str) -> None:
 _SUMMARY = re.compile(r"^[ \t]*(\d{1,3})% tests passed, (\d{1,10}) tests failed out of (\d{1,10})[ \t\r]*$", re.M)
 _CASE = re.compile(
     r"^[ \t]*\d+/\d+[ \t]+Test[ \t]+#\d+:[ \t]+(.+?)[ \t]+\.{2,}[ \t]*"
-    r"(?:\*{3})?(Passed|Failed|Skipped|Not Run(?: \(Disabled\))?|Exception|Timeout)(?!\w)", re.M,
+    r"(?:\*{3})?(Passed|Failed|Skipped|Not Run(?: \(Disabled\))?|(?:Subprocess aborted\*{3})?Exception|Timeout)(?!\w)",
+    re.M,
 )
 
 
