@@ -167,7 +167,11 @@ def test_truncated_completion_does_not_turn_into_an_edit():
     ("function_call", {}, "JSON as text"),
     ("error", {}, "unsuccessful"),
     ("cancelled", {}, "unsuccessful"),
+    ("timeout", {}, "unsuccessful"),
+    ({"type": "error"}, {}, "unsuccessful"),
+    ("unrecognized", {}, "unsuccessful"),
     ("max_tokens", {}, "truncated"),
+    ("max_output_tokens", {}, "truncated"),
     ("stop", {"error": "private reason"}, "unsuccessful"),
 ])
 def test_do_not_apply_ambiguous_or_declined_model_content(reason, extra, hint):
@@ -184,7 +188,18 @@ def test_do_not_apply_ambiguous_or_declined_model_content(reason, extra, hint):
         assert provider.usage.requests == 1 and provider.usage.total_tokens == 41
 
 
+@pytest.mark.parametrize("reason", [None, "stop", "end_turn", "eos_token", "stop_sequence"])
+def test_compatible_text_completion_reasons(reason):
+    reply = {"status": "completed", "choices": [{"message": {"content": "ok"}, "finish_reason": reason}]}
+    with httpx.Client(transport=httpx.MockTransport(lambda _: httpx.Response(200, json=reply))) as client:
+        assert OpenAICompatibleProvider("https://api.example", "key", "model", client).generate([]) == "ok"
+
+
 @pytest.mark.parametrize("payload", [
+    b'{"status":"incomplete","choices":[{"message":{"content":"apply"},"finish_reason":"stop"}]}',
+    b'{"status":"failed","choices":[{"message":{"content":"apply"}}]}',
+    b'{"choices":[{"status":"in_progress","message":{"content":"apply"}}]}',
+    b'{"incomplete_details":{"reason":"length"},"choices":[{"message":{"content":"apply"}}]}',
     b'{"error":"private","choices":[{"message":{"content":"apply"}}]}',
     b'{"choices":[{"error":"private","message":{"content":"apply"}}]}',
     b'{"choices":[{"message":{"content":"private","content":"apply"}}]}',

@@ -106,21 +106,23 @@ def _completion(response: httpx.Response, usage: Usage) -> str:
     except (ValueError, KeyError, IndexError, TypeError, RecursionError):
         raise ProviderError("Invalid chat completion. Check the service's /chat/completions support.") from None
     usage.record(body.get("usage"))
-    reason = choice.get("finish_reason")
-    if (body.get("error") or choice.get("error") or message.get("error")
-            or reason in ("error", "failed", "aborted", "cancelled", "canceled")):
-        raise ProviderError("Model service reported an unsuccessful completion. Check the service and model ID.")
-    return _message_text(message, reason)
+    for part in (body, choice, message):
+        if (part.get("error") or part.get("incomplete_details")
+                or part.get("status") not in (None, "completed", "complete", "succeeded", "success", "ok", 200)):
+            raise ProviderError("Model service reported an unsuccessful completion. Check the service and model ID.")
+    return _message_text(message, choice.get("finish_reason"))
 
 
 def _message_text(message: dict, reason: object) -> str:
     """Accept plain text or text parts only. A partial reply is never an edit."""
-    if reason in ("length", "max_tokens", "incomplete"):
+    if reason in ("length", "max_tokens", "max_output_tokens", "incomplete"):
         raise ProviderError("Model response was truncated. Use a larger output limit or a smaller task.")
     if reason == "content_filter" or message.get("refusal"):
         raise ProviderError("The model declined the request. Review the task and service policy.")
     if reason in ("tool_calls", "function_call") or message.get("tool_calls") or message.get("function_call"):
         raise ProviderError("Model returned native tool calls. Use a chat model that returns JSON as text.")
+    if reason not in (None, "stop", "end_turn", "eos", "eos_token", "stop_token", "stop_sequence", "completed"):
+        raise ProviderError("Model returned an unsuccessful or unknown finish_reason. Check the service and model ID.")
     content = message.get("content")
     if isinstance(content, list) and all(
         isinstance(part, dict) and part.get("type") == "text" and isinstance(part.get("text"), str)

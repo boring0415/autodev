@@ -46,7 +46,7 @@ flowchart TD
 
 `ANALYZE`、`PLAN`、`EXECUTE`、`VERIFY`、`REFLECT` 表示当前阶段。系统根据实际动作切换阶段。`FINISH` 和 `FAILED` 是终态。运行记录另有 `running`、`verified`、`failed`、`interrupted`，便于区分正在执行、完成、失败与中断。
 
-每回合只接受一个 JSON 对象，允许单个 Markdown JSON 代码块。回复中的重复键、混合动作和非法数值会被拒绝。调用示例均以 Git 根目录为起点。
+每回合只接受一个 JSON 对象，允许单个 Markdown JSON 代码块。回复中的重复键、混合动作和非法数值会被拒绝。模型需要将动作作为消息文本返回，原生工具调用、被截断的消息、失败状态或无法识别的 `finish_reason` 都不能触发编辑。支持省略结束原因、标准的 `stop` 及 `end_turn`、`eos_token` 等常见结束标记。调用示例均以 Git 根目录为起点。
 
 ```json
 {"action":"tool","tool":"search_code","arguments":{"path":"src","pattern":"*.cpp","query":"duration"}}
