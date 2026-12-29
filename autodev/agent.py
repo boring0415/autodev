@@ -18,7 +18,7 @@ from .feedback import (
 )
 from .logging import JsonlLogger, display_text
 from .privacy import check_public, redact
-from .providers import LLMProvider, ProviderError
+from .providers import LLMProvider, ProviderError, unique_json_object
 from .state import AgentState, CommandResult, Phase
 from .tools.base import Tool, ToolContext, ToolResult
 from .verification import CMAKE_VERIFY, Suite, suite_problem, suite_summary
@@ -55,18 +55,11 @@ Avoid repeating identical actions. turns_remaining counts turns after this reply
 turn to submit the completed change or report what remains."""
 
 
-def _unique_keys(pairs: list[tuple[str, Any]]) -> dict:
-    result = dict(pairs)
-    if len(result) != len(pairs):
-        raise ValueError("Duplicate JSON keys are ambiguous.")
-    return result
-
-
 def _parse_action(raw: str) -> dict:
     if not isinstance(raw, str) or len(raw) > 512_000:
         raise ValueError("Expected a JSON action under 512k characters.")
     fence = re.fullmatch(r"```(?:json)?\s*\n(.*?)\n\s*```", raw.strip(), re.IGNORECASE | re.DOTALL)
-    action = json.loads(fence[1] if fence else raw, object_pairs_hook=_unique_keys)
+    action = json.loads(fence[1] if fence else raw, object_pairs_hook=unique_json_object)
     if not isinstance(action, dict):
         raise ValueError("Expected one JSON object.")
     # Do not let invalid Unicode or non-finite numbers poison later prompts or recorded state.

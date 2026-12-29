@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from . import ProviderError
+from . import ProviderError, unique_json_object
 
 _TRANSIENT = {408, 429, 500, 502, 503, 504}
 _MAX_RETRIES = 2
@@ -98,16 +98,19 @@ def _completion(response: httpx.Response, usage: Usage) -> str:
             raise ProviderError("Model response exceeded 4 MiB. Request a smaller edit.")
         data.extend(chunk)
     try:
-        body = json.loads(data)
+        body = json.loads(data, object_pairs_hook=unique_json_object)
         choice = body["choices"][0]
         message = choice["message"]
-        if not isinstance(message, dict):
+        if not isinstance(message, dict) or message.get("role", "assistant") != "assistant":
             raise TypeError
     except (ValueError, KeyError, IndexError, TypeError, RecursionError):
         raise ProviderError("Invalid chat completion. Check the service's /chat/completions support.") from None
     usage.record(body.get("usage"))
     reason = choice.get("finish_reason")
-    if reason == "length":
+    if (body.get("error") or choice.get("error") or message.get("error")
+            or reason in ("error", "failed", "aborted", "cancelled", "canceled")):
+        raise ProviderError("Model service reported an unsuccessful completion. Check the service and model ID.")
+    if reason in ("length", "max_tokens", "incomplete"):
         raise ProviderError("Model response was truncated. Use a larger output limit or a smaller task.")
     if reason == "content_filter" or message.get("refusal"):
         raise ProviderError("The model declined the request. Review the task and service policy.")

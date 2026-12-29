@@ -153,6 +153,10 @@ def test_truncated_completion_does_not_turn_into_an_edit():
     ("tool_calls", {}, "JSON as text"),
     ("stop", {"tool_calls": [{"name": "private"}]}, "JSON as text"),
     ("function_call", {}, "JSON as text"),
+    ("error", {}, "unsuccessful"),
+    ("cancelled", {}, "unsuccessful"),
+    ("max_tokens", {}, "truncated"),
+    ("stop", {"error": "private reason"}, "unsuccessful"),
 ])
 def test_do_not_apply_ambiguous_or_declined_model_content(reason, extra, hint):
     def handle(request):
@@ -166,6 +170,21 @@ def test_do_not_apply_ambiguous_or_declined_model_content(reason, extra, hint):
             provider.generate([])
         assert "private" not in str(error.value) and "edit_file" not in str(error.value)
         assert provider.usage.requests == 1 and provider.usage.total_tokens == 41
+
+
+@pytest.mark.parametrize("payload", [
+    b'{"error":"private","choices":[{"message":{"content":"apply"}}]}',
+    b'{"choices":[{"error":"private","message":{"content":"apply"}}]}',
+    b'{"choices":[{"message":{"content":"private","content":"apply"}}]}',
+    b'{"choices":[{"message":{"role":"user","content":"apply"}}]}',
+])
+def test_an_invalid_reply_cannot_be_hidden_by_an_http_success(payload):
+    with httpx.Client(transport=httpx.MockTransport(lambda _: httpx.Response(200, content=payload))) as client:
+        provider = OpenAICompatibleProvider("https://api.example", "key", "model", client)
+        with pytest.raises(ProviderError) as error:
+            provider.generate([])
+        assert "private" not in str(error.value) and "apply" not in str(error.value)
+        assert provider.usage.requests == 1
 
 
 @pytest.mark.parametrize(("failure", "hint"), [
