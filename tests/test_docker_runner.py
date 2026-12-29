@@ -1,6 +1,9 @@
 import io
+import os
 import shutil
 import subprocess
+from concurrent.futures import Future
+from threading import Event
 
 import pytest
 
@@ -101,3 +104,31 @@ def test_cleanup_of_incomplete_container_lifecycle(monkeypatch, failure):
         with pytest.raises(KeyboardInterrupt if failure == "interrupted" else OSError):
             DockerRunner._execute(create, "temporary", 4)
     assert commands == [create, ["docker", "rm", "-f", "temporary"]]
+
+
+def test_cancel_during_slow_docker_create_waits_for_publication_before_cleanup(monkeypatch):
+    in_progress, cancelled = Event(), Event()
+    events = []
+
+    def run(argv, **kwargs):
+        if argv[1] == "create":
+            assert kwargs["start_new_session"] if os.name != "nt" else kwargs["creationflags"]
+            in_progress.set()
+            assert cancelled.wait(5)
+            events.append("created")
+        else:
+            assert argv == ["docker", "rm", "-f", "owned"]
+            events.append("removed")
+        return subprocess.CompletedProcess(argv, 0, stderr="")
+
+    def interrupt(_):
+        assert in_progress.wait(5)
+        events.append("cancel")
+        cancelled.set()
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(Future, "result", interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        DockerRunner._execute(["docker", "create", "--name", "owned"], "owned", 1)
+    assert events == ["cancel", "created", "removed"]

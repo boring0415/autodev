@@ -154,11 +154,15 @@ class DockerRunner:
 
     @staticmethod
     def _execute(argv: list[str], name: str, timeout: int) -> DockerResult:
-        # On slow storage, preparing an image layer can outlast a short command timeout.
-        # Wait for a named container so timeout cleanup cannot race its creation.
         try:
-            created = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=60, env=child_env(),
-                                     text=True, errors="replace", check=False)
+            # Killing the create client does not cancel a slow layer copy on the daemon.
+            # On Ctrl+C join the bounded request before removing its container. Never start it.
+            with ThreadPoolExecutor(1) as setup:
+                created = setup.submit(
+                    subprocess.run, argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=60,
+                    env=child_env(), text=True, errors="replace", check=False, start_new_session=os.name != "nt",
+                    creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
+                ).result()
             if created.returncode:
                 return DockerResult(stderr=created.stderr.strip() or "Docker could not create the sandbox",
                                     exit_code=125)
@@ -166,7 +170,7 @@ class DockerRunner:
             return DockerRunner._start(name, timeout, inventory)
         except subprocess.TimeoutExpired:
             cleanup = _remove(name)
-            return DockerResult(stderr="Docker could not create the sandbox within 60s. " + cleanup,
+            return DockerResult(stderr=f"Docker could not create the sandbox within 60s. Check {name}. " + cleanup,
                                 timed_out=True)
         except (OSError, KeyboardInterrupt):
             _remove(name)
