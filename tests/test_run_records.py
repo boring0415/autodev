@@ -193,3 +193,58 @@ def test_read_only_commands_refuse_linked_evidence(project, tmp_path):
         pytest.skip("symlinks unavailable")
     assert "unsafe" in cli("show", "--diff", code=1)
     assert "unsafe" in cli("show", code=1)
+
+
+def test_dirty_worktree_isolation_and_continuation_use_only_head(project, tmp_path):
+    repo, cli, actions, views, checks = project
+    cli("init", "--image", "tests:local", "--verify-command", "check")
+    source = repo / "source.txt"
+    source.write_text("staged\n")
+    subprocess.run(["git", "add", "source.txt"], cwd=repo, check=True)
+    source.write_text("user's unfinished work\n")
+    (repo / "notes.txt").write_text("untracked")
+    hook = repo / ".git/hooks/post-checkout"
+    hook.write_text("#!/bin/sh\ntouch hook-ran\n")
+    hook.chmod(0o755)
+
+    def original_state():
+        return (source.read_bytes(), (repo / "notes.txt").read_bytes(),
+                subprocess.check_output(["git", "diff", "--cached"], cwd=repo),
+                subprocess.check_output(["git", "status", "--porcelain"], cwd=repo),
+                subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo))
+
+    before = original_state()
+    assert "--worktree" in cli("run", "fix", code=1)
+    assert not run_directories()
+    actions.extend([READ, EDIT, KeyboardInterrupt()])
+    first = json.loads(cli("run", "fix", "--worktree", "--json", code=1))
+    isolated = Path(first["repository"])
+    assert isolated != repo and isolated.is_relative_to(tmp_path / ".autodev/worktrees")
+    assert first["source_repository"] == str(repo) and first["image"] == "tests:local"
+    assert views[1]["tool_history"][-1]["result"]["output"] == "original\n"
+    assert (isolated / "source.txt").read_text() == "candidate\n"
+    assert not (isolated / "notes.txt").exists() and not (isolated / "hook-ran").exists()
+    assert subprocess.check_output(["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=isolated) == b"HEAD\n"
+    assert before == original_state()
+
+    actions.extend([READ, tool("replace_text", path="source.txt", old="candidate", new="done"), FINISH])
+    checks.append(CommandResult(exit_code=0))
+    second = json.loads(cli("resume", "--json"))
+    assert second["repository"] == str(isolated) and second["verified"]
+    assert before == original_state() and (isolated / "source.txt").read_text() == "done\n"
+    assert len(json.loads(cli("history", "--repo", str(repo), "--json"))) == 2
+    assert "-original\n+done" in cli("show", "--diff")
+
+
+def test_isolated_preflight_failure_has_no_extra_checkout(project, monkeypatch):
+    repo, cli, *_ = project
+
+    def worktrees():
+        return subprocess.check_output(["git", "worktree", "list", "--porcelain"], cwd=repo)
+
+    initial = worktrees()
+    assert "--verify-command" in cli("run", "fix", "--worktree", code=1)
+    assert worktrees() == initial
+    monkeypatch.delenv("LLM_API_KEY")
+    assert "LLM_API_KEY" in cli("run", "fix", "--worktree", "--verify-command", "check", code=1)
+    assert worktrees() == initial and not run_directories()

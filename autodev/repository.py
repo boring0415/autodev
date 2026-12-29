@@ -57,5 +57,22 @@ def clean_repository(path: Path) -> Path:
     dirty = changes(repo)
     if dirty:
         lines = "\n".join(f"{status} {name}" for name, status in dirty.items())
-        raise ValueError("Working tree has existing changes. Use a clean checkout.\n" + lines[:2000])
+        raise ValueError("Working tree has existing changes. Use a clean checkout or run with --worktree "
+                         "to edit an isolated copy of HEAD.\n" + lines[:2000])
     return repo
+
+
+def add_worktree(source: Path, target: Path) -> None:
+    """Use an immutable commit, never the user's staged, unstaged or untracked files."""
+    commit = head(source)
+    if not commit:
+        raise ValueError("--worktree needs an existing Git commit.")
+    if target.exists() or target.is_symlink():
+        raise ValueError("The isolated worktree path is already in use.")
+    output(git(source, "-c", f"core.hooksPath={os.devnull}", "-c", "submodule.recurse=false",
+               "worktree", "add", "--quiet", "--detach", str(target), commit, timeout=120))
+
+
+def remove_unused_worktree(source: Path, target: Path) -> None:
+    """Only called on preflight failure, before a run begins. Never force removal."""
+    output(git(source, "-c", f"core.hooksPath={os.devnull}", "worktree", "remove", str(target)))

@@ -109,6 +109,8 @@ class RunRecord(BaseModel):
                  f"Verification command: {self.verify_command}"]
         if self.parent_id:
             lines.append(f"Continued from: {self.parent_id}")
+        if self.source_repository != state.repository_path:
+            lines.append(f"Isolated from {self.source_repository} at {self.base_commit[:12]}")
         lines.append(status)
         if state.summary:
             lines.append(f"{'Model summary' if self.verified else 'Reason'}: {display_text(state.summary)}")

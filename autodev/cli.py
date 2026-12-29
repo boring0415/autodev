@@ -10,12 +10,18 @@ import httpx
 
 from . import __version__
 from .agent import Agent
-from .config import DEFAULT_IMAGE, Settings, verification
+from .config import DEFAULT_IMAGE, Project, Settings, verification
 from .diagnostics import check_image, doctor
 from .feedback import diagnosis
 from .logging import display_text, terminal_text
 from .records import RunRecord, select_run
-from .repository import changes, clean_repository, repository_root
+from .repository import (
+    add_worktree,
+    changes,
+    clean_repository,
+    remove_unused_worktree,
+    repository_root,
+)
 from .review import history, show
 from .sandbox.docker_runner import DockerRunner
 from .state import AgentState
@@ -95,12 +101,16 @@ def report(record: RunRecord, agent: Agent, as_json: bool) -> int:
             print(f"Review with autodev show {short_id} --diff")
         else:
             print(f"After reviewing the working tree, continue with autodev resume {short_id}")
+        if record.source_repository != record.state.repository_path and record.files:
+            print(f"Export the isolated changes with autodev show {short_id} --patch result.patch")
     return 0 if record.verified else 1
 
 
 def run(args: argparse.Namespace) -> int:
     settings = Settings.load()
+    run_id = uuid4().hex
     parent = None
+    isolated = args.command == "run" and args.worktree
     if args.command == "resume":
         current = None if args.id else repository_root(Path.cwd(), discover=True)
         parent = RunRecord.read(select_run(args.id, repo=current))
@@ -108,37 +118,52 @@ def run(args: argparse.Namespace) -> int:
             raise ValueError("This run is still active. Inspect its progress with 'autodev show'.")
         if parent.verified:
             raise ValueError("This task was already verified. Review it with 'autodev show'.")
+        source = Path(parent.source_repository)
         repo = repository_root(Path(parent.state.repository_path))
-        task, verify, image = parent.state.task, parent.verify_command, parent.image
-        compare_ctest = parent.compare_ctest
+        task = parent.state.task
         budget = parent.state.max_iterations if args.max_iterations is None else args.max_iterations
+        project = Project(image=parent.image)
     else:
-        repo = repository_root(args.repo or Path.cwd(), discover=args.repo is None)
+        source = repository_root(args.repo or Path.cwd(), discover=args.repo is None)
+        if home().resolve().is_relative_to(source):
+            raise ValueError("Keep AutoDev's data directory outside the working tree.")
+        repo = home() / "worktrees" / run_id if isolated else source
         task = args.task if args.task is not None else args.request
-        project = settings.project(repo, **project_options(args))
-        verify, compare_ctest = verification(repo, project)
-        image, budget = project.image or DEFAULT_IMAGE, project.max_iterations
+        project = settings.project(source, **project_options(args))
+        budget = project.max_iterations
+    image = project.image or DEFAULT_IMAGE
     if not task.strip() or budget < 1:
         raise ValueError("Provide a task and a positive --max-iterations.")
-    if not verify or not verify.strip():
-        raise ValueError("Supply --verify-command with a build/test command for this repository.")
 
     def progress(message: str) -> None:
         if not args.json:
             print(terminal_text(message), flush=True)
 
-    run_id = uuid4().hex
     with workspace_lock(repo, run_id), httpx.Client() as client:
-        if not parent:
+        check = (parent.verify_command, parent.compare_ctest) if parent else None
+        if not parent and not isolated:
             clean_repository(repo)
+            check = verification(repo, project)
         provider = settings.provider(client, on_retry=progress)
         image_id = check_image(parent.image_id if parent else image)
         if parent and parent.image_id != image_id:
             raise ValueError("The recorded Docker image has changed. Restore it before resuming.")
+        if isolated:
+            private_directory(repo.parent)
+            add_worktree(source, repo)
+            try:
+                clean_repository(repo)
+                check = verification(repo, project)
+            except (OSError, ValueError, KeyboardInterrupt):
+                remove_unused_worktree(source, repo)
+                raise
+            progress(f"Isolated at HEAD from {source}. Uncommitted changes are not included.")
+        assert check is not None
+        verify, compare_ctest = check
         state = AgentState(task=task, repository_path=str(repo), max_iterations=budget, run_id=run_id)
         record = RunRecord(state=state, base_commit="", image=image, image_id=image_id,
                            verify_command=verify, compare_ctest=compare_ctest,
-                           source_repository=parent.source_repository if parent else str(repo), model=provider.model,
+                           source_repository=str(source), model=provider.model,
                            usage=provider.usage, parent_id=parent.state.run_id if parent else None)
         agent = Agent(state, provider, default_tools(image=image_id), record.directory / "run.jsonl",
                       ["sh", "-lc", verify], progress=progress, compare_ctest=record.compare_ctest,
@@ -185,6 +210,7 @@ def app(argv: list[str] | None = None) -> int:
     for command in (init, task):
         command.add_argument("--max-iterations", type=int, help="Maximum model turns (default 16)")
     task.add_argument("--json", action="store_true", help="Print only the machine-readable result")
+    task.add_argument("--worktree", action="store_true", help="Edit a detached copy of HEAD, leaving local changes out")
     recent = commands.add_parser("history", help="List recent runs across projects")
     recent.add_argument("--limit", type=int, default=10)
     recent.add_argument("--repo", type=Path, help="Filter by project root")
