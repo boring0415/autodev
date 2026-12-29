@@ -2,6 +2,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from subprocess import TimeoutExpired
 
+from ..feedback import diagnosis
 from ..sandbox.docker_runner import DockerRunner
 from ..workspace import ToolContext
 from .base import Tool, ToolResult
@@ -68,8 +69,10 @@ def default_tools(image: str = "autodev-cpp-sandbox:latest") -> dict[str, Tool]:
         result = runner.run(command, repository_root=ctx, timeout=timeout)
         ctx.check_edits()
         ok = result.exit_code == 0 and not result.timed_out
-        error = result.stderr or ("command timed out" if result.timed_out else f"exit {result.exit_code}")
-        return ToolResult(ok, result.model_dump(), None if ok else error)
+        if ok:
+            return ToolResult(True, result.model_dump())
+        reason = "command timed out" if result.timed_out else diagnosis(result) or f"exit {result.exit_code}"
+        return ToolResult(False, result.model_dump(), reason)
 
     return {fn.__name__: RegisteredTool(fn.__name__, fn)
             for fn in (list_files, read_file, search_code, edit_file, replace_text, run_command, git_diff)}

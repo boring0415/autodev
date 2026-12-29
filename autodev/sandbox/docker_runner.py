@@ -8,6 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import IO
 
+from ..feedback import primary_diagnostics
 from ..privacy import api_key, check_public, child_env
 from ..state import CommandResult as DockerResult
 from ..verification import CTEST_COMMAND, CTestInventory
@@ -58,13 +59,32 @@ def _capture(stream: IO[bytes], inventory: CTestInventory | None = None) -> str:
     if inventory:
         inventory.feed(head)
     size = len(head)
+    # Include the last few lines of the head, which may make room for selected errors.
+    reserved = 4 * 512 + 64
+    pending = head[-reserved:]
+    notes: list[bytes] = []
     for chunk in iter(lambda: stream.read(limit), b""):
         if inventory:
             inventory.feed(chunk)
+        if len(notes) < 4:
+            complete, _, pending = (pending + chunk).rpartition(b"\n")
+            pending = pending[-2048:]
+            for line in primary_diagnostics(complete.decode("utf-8", errors="replace")):
+                snippet = line.encode("utf-8")[:512]
+                if snippet not in notes:
+                    notes.append(snippet)
+                if len(notes) == 4:
+                    break
         size += len(chunk)
         tail = (tail + chunk)[-limit:]
-    marker = b"\n... output truncated ...\n" if size > 2 * limit else b""
-    return (head + marker + tail).decode("utf-8", errors="replace")
+    if size <= 2 * limit:
+        return (head + tail).decode("utf-8", errors="replace")
+    retained = b"\n".join(note for note in notes if note not in head[:-reserved] and note not in tail)
+    if retained:
+        retained = b"... selected diagnostics ...\n" + retained + b"\n... end diagnostics ...\n"
+        head = head[:-reserved]
+    data = head + b"\n... output truncated ...\n" + retained + tail
+    return data.decode("utf-8", errors="replace")
 
 
 def _remove(name: str) -> str:

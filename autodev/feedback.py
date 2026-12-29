@@ -12,6 +12,19 @@ _DIAGNOSTIC = re.compile(
     r"error[: ]|undefined reference|failed|expected|assertion|exception|no tests were found",
     re.IGNORECASE,
 )
+_PRIMARY = re.compile(
+    r"\berror:|cmake error\b|undefined reference|\b\w+Error:|no tests were found"
+    r"|expected.{0,160}\b(?:got|actual)\b|assertion.{0,160}\bfailed\b", re.I,
+)
+
+
+def primary_diagnostics(output: str) -> list[str]:
+    # Most streamed chunks are build progress. Avoid a regex match per line there.
+    lower = output.lower()
+    if not any(word in lower for word in ("error:", "cmake error", "undefined reference",
+                                         "no tests", "got", "actual", "assertion")):
+        return []
+    return [line.strip() for line in output.splitlines() if _PRIMARY.search(line)]
 
 
 def shorten(text: str, limit: int) -> str:
@@ -34,13 +47,21 @@ def recorded_arguments(arguments: dict) -> dict:
 def diagnosis(result: CommandResult) -> str:
     """Favor the first actionable diagnostic over build-system cleanup messages."""
     output = redact(result.stderr + "\n" + result.stdout)
-    lines = [line.strip() for line in output.splitlines() if _DIAGNOSTIC.search(line)]
+    lines = primary_diagnostics(output)
+    if not lines:
+        lines = [line.strip() for line in output.splitlines() if _DIAGNOSTIC.search(line)]
     return ("\n".join(lines[:5]) or output.strip()[-800:])[:800]
 
 
 def command_view(result: CommandResult) -> dict:
-    return {"exit_code": result.exit_code, "timed_out": result.timed_out,
-            "stdout": shorten(redact(result.stdout), 4000), "stderr": shorten(redact(result.stderr), 4000)}
+    stdout = shorten(redact(result.stdout), 4000)
+    stderr = shorten(redact(result.stderr), 4000)
+    view = {"exit_code": result.exit_code, "timed_out": result.timed_out, "stdout": stdout, "stderr": stderr}
+    if result.exit_code and (len(result.stdout) > 4000 or len(result.stderr) > 4000):
+        reason = diagnosis(result)
+        if reason and reason not in stdout and reason not in stderr:
+            view["diagnostic"] = reason
+    return view
 
 
 def _preview(rows: list, budget: int = 5500) -> list:

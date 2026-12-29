@@ -4,7 +4,11 @@ import subprocess
 
 import pytest
 
+from autodev.feedback import command_view, diagnosis
 from autodev.sandbox.docker_runner import DockerRunner, _capture
+from autodev.state import CommandResult
+from autodev.tools.registry import default_tools
+from autodev.workspace import ToolContext
 
 
 def test_invalid_arguments_and_missing_engine(tmp_path, monkeypatch):
@@ -20,6 +24,31 @@ def test_output_is_bounded_with_failure_tail():
     captured = _capture(io.BytesIO(b"start\n" + 40000 * b"x" + b"\nerror"))
     assert captured.startswith("start\n") and captured.endswith("\nerror")
     assert "truncated" in captured and len(captured) < 33000
+
+
+@pytest.mark.parametrize("boundary", [16384, 32768])
+def test_middle_diagnostic_survives_in_log_and_observation(boundary, tmp_path, monkeypatch):
+    error = "源.cpp:251:2: error: missing RATE_MS"
+    # Split a multi-byte character across stream chunks, surrounded by warnings.
+    noise = b"setting is deprecated\n"
+    before = noise * ((boundary - 1) // len(noise))
+    data = before.ljust(boundary - 2) + b"\n" + error.encode() + b"\n" + noise * 2000 + b"gmake: Error 2\n"
+    captured = _capture(io.BytesIO(data))
+    assert captured.count(error) == 1 and captured.endswith("gmake: Error 2\n")
+    assert len(captured.encode()) < 33000
+    failed = CommandResult(exit_code=2, stderr=captured)
+    assert diagnosis(failed) == error and command_view(failed)["diagnostic"] == error
+    monkeypatch.setattr(DockerRunner, "run", lambda *a, **kw: failed)
+    result = default_tools()["run_command"].run(ToolContext(tmp_path), command=["make"])
+    assert result.error == error
+
+
+def test_small_output_unchanged_and_many_errors_bounded():
+    line = b"file.cc:4: error: something is wrong\n"
+    assert _capture(io.BytesIO(line * 800)) == (line * 800).decode()
+    data = b"line\n" * 4000 + b"".join(line.strip() + str(i).encode() + b"\n" for i in range(1000))
+    output = _capture(io.BytesIO(data + b"tail\n" * 4000))
+    assert output.count("error:") == 4 and len(output.encode()) < 33000
 
 
 def test_container_creation_preserves_the_isolation_flags(tmp_path, monkeypatch):
