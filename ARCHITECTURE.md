@@ -1,31 +1,104 @@
-# 从任务到验证结果
+# 从自然语言任务到可审阅的补丁
 
-一个 `autodev run` 进程处理一个本地 Git 工作树、一项自然语言任务和一条固定验收命令。阅读入口是 [cli.py](autodev/cli.py) 的 `run`，主循环是 [agent.py](autodev/agent.py) 的 `Agent.run`。
+一个 `autodev run` 进程处理一个 Git 工作树、一项任务和一条固定验收命令。开发时可以沿着 [CLI 入口](autodev/cli.py) 的 `run`、[主循环](autodev/agent.py) 的 `Agent.run` 和 [验证规则](autodev/verification.py) 的 `suite_problem` 追踪一次修复。
 
-| 位置 | 职责 |
+```mermaid
+flowchart TD
+    A[选择项目和本机配置] --> B[检查 Git、模型配置和本地镜像 ID]
+    B --> C[锁定目标工作树并收集文件概览]
+    C --> D[自动测试套件先运行基线]
+    D --> E[向模型提供任务、计划、最近观察和失败诊断]
+    E --> F{单个 JSON 动作}
+    F -->|plan| G[更新计划]
+    F -->|tool| H[受限读写或容器诊断]
+    G --> E
+    H --> E
+    F -->|finish / success| I{有实际修改且可提交}
+    I -->|否| E
+    I -->|是| J[新容器执行固定验收命令]
+    J --> K{进程与测试结果均满足要求}
+    K -->|是| L[保存成功证据与补丁]
+    K -->|否| E
+    F -->|放弃或超出预算| M[保留未完成修改、原因和检查点]
+```
+
+## 谁做决策，谁负责执行
+
+| 模块 | 关键职责 |
 | --- | --- |
-| [cli.py](autodev/cli.py) | 解析选项、检查 Git 与本地镜像、选择验证命令、连接模型，最后写报告和补丁 |
-| [agent.py](autodev/agent.py) · [state.py](autodev/state.py) | 解释每轮动作，在状态中保留计划、工具观察、改动和系统验证结果 |
-| [providers](autodev/providers) | `LLMProvider.generate(messages)` 协议及 OpenAI-compatible HTTP 实现，负责鉴权、超时和响应解析 |
-| [tools/registry.py](autodev/tools/registry.py) | `default_tools` 注册六个工具，返回统一的成功标记、输出、错误和修改路径 |
-| [workspace.py](autodev/workspace.py) | 工具可见的文件范围、读取记录、冲突检查、原子写入和本次运行的 diff |
-| [sandbox/docker_runner.py](autodev/sandbox/docker_runner.py) | 将可见源码提供给独立容器，执行命令，收集有界输出、退出码和超时标记 |
-| [logging.py](autodev/logging.py) | 写每次运行独立的 JSONL 事件，供 CLI 之外的消费者按轮次追踪 |
+| [cli.py](autodev/cli.py)、[config.py](autodev/config.py)、[diagnostics.py](autodev/diagnostics.py) | 解析命令，读取用户主动保存的配置，检查 Git 和 Docker，确定镜像、命令、回合预算及工作目录。 |
+| [repository.py](autodev/repository.py)、[workspace.py](autodev/workspace.py) | 读取真实 Git 状态，创建独立工作树，限定文件可见性，记录读取范围，检查并发修改并生成统一补丁。 |
+| [agent.py](autodev/agent.py)、[state.py](autodev/state.py)、[feedback.py](autodev/feedback.py) | 驱动状态转换，检查动作，压缩观察，识别重复行为，区分模型诊断和系统验收。 |
+| [providers](autodev/providers) | `LLMProvider.generate(messages)` 只返回文本。OpenAI-compatible 实现负责鉴权、传输重试、响应上限和服务端提供的用量。 |
+| [tools/registry.py](autodev/tools/registry.py)、[sandbox/docker_runner.py](autodev/sandbox/docker_runner.py) | 注册七个工具，通过 `ToolResult` 返回结果。所有构建和测试命令都交给独立的 Docker 容器。 |
+| [verification.py](autodev/verification.py) | 检查测试文件与注册规则，解析 CTest 或 pytest 结果，与原项目的基线比较。 |
+| [records.py](autodev/records.py)、[storage.py](autodev/storage.py)、[review.py](autodev/review.py) | 工作树互斥、检查点和证据文件、任务查询、补丁导出。 |
+| [logging.py](autodev/logging.py)、[privacy.py](autodev/privacy.py) | 写入 JSONL 事件，过滤终端控制字符，处理已配置的模型密钥和子进程环境。 |
 
-## 一次运行
+### 预检与工作树
 
-1. **预检。** CLI 确认路径为干净的 Git 工作树根目录。暂存、未暂存、未跟踪改动以及可能隐藏变更的索引标记都会中止运行。使用本地镜像 ID 固定本次工具链，记录目录放在目标工作树外。
-2. **决策。** 每一轮只接受一个 JSON 对象。`plan` 更新计划，`tool` 调用一个注册工具，`finish` 提交候选结果或报告失败。Provider 只负责生成文本，不能直接访问工作区。模型看到任务、计划、近期工具观察及失败反馈。
-3. **读写。** `list_files` 和 `search_code` 定位代码，`read_file` 保存读取时的内容，`edit_file` 用完整 UTF-8 内容更新或新建一个文件。已有文件的当前内容必须匹配读取记录，写入在同一目录内原子发布。`git_diff` 从本次修改前后的文本生成补丁。
-4. **命令。** 模型可以用 `run_command` 在容器中试编译和诊断。工具参数为命令参数数组，可附超时秒数。需要连续使用构建产物时，在同一次容器调用中执行构建与测试。
-5. **验收。** 当模型对有实际改动的任务提交 `finish/success`，Agent 才以系统身份运行预先选定的命令。只有命令成功执行、退出码为 0 且未超时，才进入 `FINISH`。失败返回 `REFLECT`，下一轮获得反馈；后续编辑会使之前的验证结果失效。最后一个模型回合仍可提交并完成系统验证。
-6. **交付。** CLI 展示实际改动、系统验证状态和运行目录。模型放弃、达到轮次上限、服务故障或写入失败时，完成之前的修改留在工作树；执行日志与 diff 可用于定位中断位置。
+- 当前目录可以是项目子目录。显式 `--repo` 需要指向 Git 根目录。默认模式拒绝已有暂存、未暂存和未跟踪改动，也拒绝 `assume-unchanged` 或 `skip-worktree` 隐藏的索引状态。
+- `--worktree` 从源项目的 `HEAD` 创建分离工作树，路径为 `~/.autodev/worktrees/<id>/`。使用源项目在本机保存的默认设置，执行时检查副本中的构建文件。原项目的本地修改不参与这次任务。独立工作树会保留，可用 `git worktree list` 查看。
+- 配置位于 `~/.autodev/config.json`。项目选项以规范化的根路径索引。仓库内的配置不能指定模型服务或宿主命令。自动识别只读取文件名和 pytest 的声明式配置。CMake 配置、构建脚本和测试都在容器里执行。
+- 在工作树上持有进程级文件锁。同一副本不能同时运行两个 AutoDev 写入会话。外部编辑器不受此锁约束，因此还会检查原内容、Git 状态和快照输入。
 
-`ANALYZE`、`PLAN`、`EXECUTE`、`VERIFY` 和 `REFLECT` 描述当前正在做的工作。系统根据实际动作设置阶段。终态只有 `FINISH` 和 `FAILED`。日常命令结果保存在 `last_command_result`；验证门只读取本次固定命令产生的 `test_result`。
+### 模型与工具
 
-## 边界与验证依据
+`ANALYZE`、`PLAN`、`EXECUTE`、`VERIFY`、`REFLECT` 表示当前阶段。系统根据实际动作切换阶段。`FINISH` 和 `FAILED` 是终态。运行记录另有 `running`、`verified`、`failed`、`interrupted`，便于区分正在执行、完成、失败与中断。
 
-- 文件工具在宿主运行，遵循同一个仓库可见性规则。源码目录中的敏感文件名、软链接、硬链接及嵌套仓库会被过滤。修改检查属于乐观并发控制，工作区适合单写者使用。
-- 进程可以访问配置好的模型网络端点。容器中的构建和测试关闭网络，使用指定镜像已有的工具与依赖，容器命令不会获得宿主进程的模型环境变量。
-- 默认 CMake 验证依次运行配置、构建与 CTest，零个测试视为失败。自定义验证命令的退出语义由用户选择。通过结果只覆盖这条命令及其测试用例，审阅补丁仍是开发者交付流程的一部分。
-- [测试](tests) 分别覆盖工具和状态约束、真实 CLI 请求流程、资源隔离以及错误修复后的再次验证。[cpp_bug_001 演示](scripts/demo_cpp_bug.py) 使用预设模型回复驱动同一个 Agent，并把全新容器复测与原始失败结果一并保存。
+每回合只接受一个 JSON 对象，允许单个 Markdown JSON 代码块。回复中的重复键、混合动作和非法数值会被拒绝。调用示例均以 Git 根目录为起点。
+
+```json
+{"action":"tool","tool":"search_code","arguments":{"path":"src","pattern":"*.cpp","query":"duration"}}
+```
+
+- `list_files` 和 `search_code` 支持目录限定和文件名通配符。搜索按字面值匹配，最多返回 100 处。文件很多时优先显示与任务有关的路径、构建文件和目录概览。
+- `read_file` 接受从 1 开始、包含两端的 `start_line` 和 `end_line`，最多显示 12,000 字符的完整行。`replace_text` 要求原文唯一匹配且位于当前已读范围。`edit_file` 用于完整读取过的文件或新文件。修改已有文件前检查原文，尽量保留原换行符和权限。
+- `git_diff` 根据本次运行前后的内容生成补丁，含新文件。`run_command` 接收参数数组和 1–120 秒的超时，默认 30 秒。每次都有新容器，依赖同一批产物的命令应在同一次调用中执行。
+- 最近六次工具观察与当前任务、计划、已修改文件和验证状态一同传给模型。旧文件内容在编辑后失效。原样重复的动作、循环提交失败版本、反复出现的同一工具错误会触发反馈或提前结束。
+- 连接失败及 HTTP 408、429、500、502、503、504 最多重试两次。`Retry-After` 超过 10 秒时交还控制权，读取超时不会自动重发可能已计费的请求。模型回合、HTTP 请求、重试和验证次数分别统计。仅累加服务端报告的 token 数，不估算金额。
+
+### 独立验收
+
+1. 从本地镜像名称解析出固定 ID。自动识别的 CTest 或 pytest 在编辑前先运行一次。原项目编译失败时，用后续首次实际运行的套件补充比较依据。
+2. `finish/success` 要求存在实际改动。模型自己的 `run_command` 只产生诊断信息。系统重新取源码快照，在新容器中运行预先选定的命令。最后一个模型回合也可以提交验收。
+3. 通过要求工具返回可信结果、没有超时、退出码为 0，且通过相应的套件检查。自动 CMake 验证依次执行 `cmake -S … -B /tmp/autodev-build`、`cmake --build /tmp/autodev-build` 和 `ctest --test-dir /tmp/autodev-build --output-on-failure --no-tests=error`。CTest 校验总数、逐项结果和原有用例名称，跳过或替换原先实际执行的测试会被拒绝。长输出会单独收集最多 10,000 个用例、512 KiB 名称，清单不完整时拒绝通过。
+4. 自动 pytest 命令为 `python -m pytest --color=no`，要求汇总中至少有一个通过，且通过数不低于基线通过与失败数之和。这里比较数量，无法识别所有同数替换。显式 `--verify-command` 由用户定义退出语义，不自动解析这些框架的结果。
+5. 失败后返回 `REFLECT`。新增编辑使上次结果失效。相同失败版本在本轮内会被识别，超时和常见容器启动故障不作为确定的代码错误复用。保留既有测试和 CMake 注册的规则采用常见路径、命名和源码特征，仍需人工审阅复杂的构建逻辑。
+
+### 容器与数据边界
+
+文件工具在宿主执行，只向模型和容器开放启动时受 Git 跟踪的可见文件及任务新增文件。排除 Git 元数据、常见凭据路径、链接、嵌套仓库和部分构建缓存。单个 UTF-8 文本读写限制 128 KiB。写入在同目录用临时文件发布，新增文件不能覆盖并发创建的目标。
+
+快照最多 10,000 个普通文件、128 MiB。Docker 只读挂载快照，复制到 `/tmp/work` 后以 UID/GID 65534 执行，根文件系统只读，`/tmp` 为 384 MiB 的 tmpfs。容器禁网，丢弃所有 capabilities，开启 `no-new-privileges`，指定 1 CPU、512 MiB 和 128 个 PID。容器创建超时与命令超时分别计时。每个输出流约保留 32 KiB，长日志会尽量保留中间的关键诊断。
+
+宿主进程会访问所配置的模型端点，Git 和 Docker 子进程不继承 `LLM_API_KEY`。自动过滤无法发现每一种硬编码凭据。使用可信的本地检出、镜像与 Docker 引擎，确认 cgroup 资源限制有效，避免与外部进程并发改写同一项目。
+
+## 记录与恢复
+
+每个正式任务在 `~/.autodev/runs/<id>/` 保留以下材料。`show --json` 提供面向脚本的摘要，不需要直接解析内部检查点。
+
+| 文件 | 用途 |
+| --- | --- |
+| `run.json` | 阶段、计划、基线、验证结果、Git 提交、镜像 ID、文件摘要和父任务。正式任务不保存完整提示词或全部文件读取内容。 |
+| `run.jsonl` | 带时间、阶段和回合的事件摘要。 |
+| `summary.txt` | 任务结束时的可读报告。 |
+| `verification.txt` | 已完成的基线及系统验收输出，尚无结果时可能不存在。 |
+| `final.diff` | Agent 的累计修改。展示和导出时与检查点中的摘要比对，导出只创建新文件。 |
+
+检查点在模型请求、文件编辑和验证等关键位置更新。进程异常退出后，读取记录时会核对锁和任务 ID。`resume` 启动新会话，要求相同 HEAD、工作区状态、文件内容、模式与原镜像。它从 Git 对象核对原始内容，保留现有文件，重新阅读后才能继续编辑。外部修改、无法重建的过滤器转换或镜像缺失都会中止恢复。摘要用于检查一致性，不提供对本机恶意篡改的认证。
+
+## 开发与测试
+
+在源码根目录使用 Python 3.12+ 的虚拟环境。单元测试不需要 Docker 或模型密钥。集成测试要先建好本地镜像。
+
+```bash
+python -m pip install -e ".[test]"
+python -m pytest -q -m "not integration"
+docker build -f Dockerfile.sandbox.cpp -t autodev-cpp-sandbox:latest .
+python -m pytest -q -m integration
+```
+
+[CI](.github/workflows/ci.yml) 在仓库外测试安装包，在 Linux 运行 Docker 隔离、回环 HTTP、C++ 修复及中断恢复。缺少 Docker 时本地集成测试可以跳过，CI 要求引擎可用。无 cgroup 支持的引擎可能无法通过资源限制断言。
+
+[预设回复演示](autodev/demo.py) 与 [多文件基准](benchmarks/README.md) 使用生产工具和真实容器。旧入口 `python scripts/demo_cpp_bug.py` 保留 `--directory`、`--prepare-only` 和 `--resume`。要测试实际模型，可运行 `autodev demo --prepare ../average-demo` 后按提示调用 `run`。该步骤会使用已配置的服务并可能产生费用。
