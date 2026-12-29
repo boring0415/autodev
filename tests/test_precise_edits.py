@@ -151,6 +151,19 @@ def test_read_large_file_in_windows_and_edit_a_specific_line(tmp_path):
     assert (tmp_path / "large.cpp").read_text() == text.replace("n4999 = 4999", "n4999 = -1")
 
 
+@pytest.mark.parametrize("prefix", [0, 1200])
+def test_repeated_lines_stay_out_of_a_one_line_patch(make_repo, prefix):
+    original = "// generated\n" * prefix + "int n = 1;\n" + "// generated\n" * 1500
+    repo = make_repo({"table.cpp": original})
+    context = ToolContext(repo)
+    context.read_window("table.cpp", prefix + 1, prefix + 1)
+    context.replace("table.cpp", "int n = 1;", "int n = 2;")
+    patch = context.diff()
+    assert "+int n = 2;" in patch and "-int n = 1;" in patch
+    assert len(patch.splitlines()) <= 12 and "\0" not in patch
+    subprocess.run(["git", "apply", "--reverse", "--check", "-"], cwd=repo, input=patch.encode(), check=True)
+
+
 def test_reserved_components_and_credential_files_stay_out_of_tools(tmp_path):
     context = ToolContext(tmp_path)
     for name in ("NUL", "com1.txt", "a/Lpt².conf", "src/AUX/main.cpp", "COM1 .file", "conout$",

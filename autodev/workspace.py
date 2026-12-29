@@ -364,9 +364,15 @@ class ToolContext:
             chunks.append(f"diff --git a/{name} b/{name}\n")
             if old is None:
                 chunks.append("new file mode 100644\n")
-            lines = difflib.unified_diff(io.StringIO(old or "").readlines(),
-                                         io.StringIO(new).readlines(),
+            before, after = io.StringIO(old or "").readlines(), io.StringIO(new).readlines()
+            # difflib ignores frequent lines in large files. Give an identical final line
+            # a unique anchor so an unchanged repetitive suffix stays out of the patch.
+            # Source text cannot contain NUL, and the marker never leaves this loop.
+            if before and after and before[-1] == after[-1]:
+                before[-1] = after[-1] = before[-1] + "\0"
+            lines = difflib.unified_diff(before, after,
                                          f"a/{name}" if old is not None else "/dev/null", f"b/{name}")
             for line in lines:
+                line = line.removesuffix("\0")
                 chunks.append(line if line.endswith("\n") else line + "\n\\ No newline at end of file\n")
         return "".join(chunks)
