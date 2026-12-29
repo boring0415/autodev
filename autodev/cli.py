@@ -31,6 +31,7 @@ from .storage import home, private_directory, workspace_lock
 from .tools.registry import default_tools
 from .verification import CMAKE_VERIFY as CMAKE_VERIFY
 from .verification import suite_problem
+from .workspace import ToolContext
 
 
 def project_options(args: argparse.Namespace) -> dict:
@@ -66,21 +67,54 @@ def initialize(args: argparse.Namespace) -> int:
     return 0
 
 
+def saved_run(prefix: str | None) -> RunRecord:
+    current = None if prefix else repository_root(Path.cwd(), discover=True)
+    record = RunRecord.read(select_run(prefix, repo=current))
+    if record.status == "running":
+        raise ValueError("This run is still active. Inspect its progress with 'autodev show'.")
+    return record
+
+
+def image_for_run(image: str, saved: RunRecord | None) -> str:
+    image_id = check_image(saved.image_id if saved else image)
+    if saved and saved.image_id != image_id:
+        raise ValueError("The recorded Docker image has changed. Restore it before continuing.")
+    return image_id
+
+
 def verify_only(args: argparse.Namespace) -> int:
-    repo = repository_root(args.repo or Path.cwd(), discover=args.repo is None)
-    if "??" in changes(repo).values():
-        raise ValueError("Untracked files cannot be included in verification. Use a clean checkout.")
-    project = Settings.load().project(repo, **project_options(args))
-    command, suite = verification(repo, project)
-    image = project.image or DEFAULT_IMAGE
-    runner = DockerRunner(check_image(image))
-    print(terminal_text(f"Verification in {image}: {command}"), flush=True)
-    result = runner.run(["sh", "-lc", command], repository_root=repo, timeout=120)
+    options = project_options(args)
+    if args.run and (args.repo or any(value is not None for value in options.values())):
+        raise ValueError("--run cannot override the saved repository, command or image.")
+    saved = saved_run(args.run) if args.run else None
+    reference = None
+    target = Path(saved.state.repository_path) if saved else args.repo
+    repo = repository_root(target or Path.cwd(), discover=target is None)
+    with workspace_lock(repo):
+        context = None
+        if saved:
+            context = ToolContext(repo)
+            context.restore(saved.base_commit, saved.files)
+            command, suite, image = saved.verify_command, saved.suite, saved.image
+            reference = saved.state.first_suite_result or saved.state.baseline_result
+            print(f"Rechecking {saved.state.run_id[:10]} without changing its recorded result.")
+        else:
+            if "??" in changes(repo).values():
+                raise ValueError("Untracked files cannot be included in verification. "
+                                 "Use a clean checkout or 'autodev verify --run ID' for recorded edits.")
+            project = Settings.load().project(repo, **options)
+            command, suite = verification(repo, project)
+            image = project.image or DEFAULT_IMAGE
+        runner = DockerRunner(image_for_run(image, saved))
+        print(terminal_text(f"Verification in {image}: {command}"), flush=True)
+        result = runner.run(["sh", "-lc", command], repository_root=context or repo, timeout=120)
+        if context:
+            context.check_edits()
     print(terminal_text((result.stdout + "\n" + result.stderr).strip()))
     if result.timed_out or result.exit_code != 0:
         print("Verification timed out." if result.timed_out else f"Verification failed (exit {result.exit_code}).")
         return 1
-    if suite and (problem := suite_problem(suite, result)):
+    if suite and (problem := suite_problem(suite, result, reference)):
         raise ValueError(problem)
     print("Verification passed (exit 0).")
     return 0
@@ -114,10 +148,7 @@ def run(args: argparse.Namespace) -> int:
     parent = None
     isolated = args.command == "run" and args.worktree
     if args.command == "resume":
-        current = None if args.id else repository_root(Path.cwd(), discover=True)
-        parent = RunRecord.read(select_run(args.id, repo=current))
-        if parent.status == "running":
-            raise ValueError("This run is still active. Inspect its progress with 'autodev show'.")
+        parent = saved_run(args.id)
         if parent.verified:
             raise ValueError("This task was already verified. Review it with 'autodev show'.")
         source = Path(parent.source_repository)
@@ -148,9 +179,7 @@ def run(args: argparse.Namespace) -> int:
             clean_repository(repo)
             check = verification(repo, project)
         provider = settings.provider(client, on_retry=progress)
-        image_id = check_image(parent.image_id if parent else image)
-        if parent and parent.image_id != image_id:
-            raise ValueError("The recorded Docker image has changed. Restore it before resuming.")
+        image_id = image_for_run(image, parent)
         if isolated:
             private_directory(repo.parent)
             add_worktree(source, repo)
@@ -204,6 +233,7 @@ def app(argv: list[str] | None = None) -> int:
     init.add_argument("--model", help="Global model ID")
     init.add_argument("--model-timeout", type=int, help="Model read timeout in seconds (default 60)")
     verify = commands.add_parser("verify", help="Run the project's checks in Docker without calling a model")
+    verify.add_argument("--run", metavar="ID", help="Recheck a saved task and its new files with the original image")
     task = commands.add_parser("run", help="Run one verified editing task")
     request = task.add_mutually_exclusive_group(required=True)
     request.add_argument("request", nargs="?", help="Natural-language development task")

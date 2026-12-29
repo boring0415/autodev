@@ -237,3 +237,6 @@ def test_first_runnable_suite_survives_a_compile_failure_and_resume(make_repo, c
     assert app(["resume", "--json"]) == 0
     fixed = json.loads(capsys.readouterr().out)
     assert fixed["verified"] and "0 tests failed out of 2" in fixed["test_summary"]
+    monkeypatch.setattr(DockerRunner, "run", lambda *_args, **kw: ctest(("old", "Passed")))
+    assert app(["verify", "--run", fixed["id"]]) == 1
+    assert "edge" in capsys.readouterr().err

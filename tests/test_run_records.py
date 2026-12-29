@@ -279,3 +279,51 @@ def test_echoed_credentials_do_not_reach_model_context_json_edits_or_commands(pr
     cli("show", "--verification")
     cli("show", "--json")
     cli("history", "--json")
+
+
+def test_recheck_uses_recorded_inputs_including_new_files_and_preserves_evidence(project, monkeypatch):
+    repo, cli, actions, _, checks = project
+    actions.extend([READ, EDIT, tool("edit_file", path="generated.h", content="made by agent\n"), FINISH])
+    checks.append(CommandResult(exit_code=0))
+    initial = json.loads(cli("run", "add file", "--verify-command", "check", "--worktree", "--json"))
+    run_id = initial["id"][:8]
+    tree = Path(initial["repository"])
+    directory = Path(initial["directory"])
+    before = {f.name: f.read_bytes() for f in directory.iterdir()}
+    assert "Untracked" in cli("verify", "--repo", str(tree), code=1)
+    cli("init", "--image", "other", "--verify-command", "exit 1")
+    monkeypatch.delenv("LLM_API_KEY")
+    called = []
+
+    def recheck(self, command, *, repository_root, timeout):
+        called.append(command)
+        assert self.image == initial["image_id"] and timeout == 120
+        assert repository_root.repository_root == tree
+        assert repository_root.files() == ["generated.h", "source.txt"]
+        return CommandResult(exit_code=0)
+
+    monkeypatch.setattr(DockerRunner, "run", recheck)
+    monkeypatch.chdir(repo.parent)
+    assert "Verification passed" in cli("verify", "--run", run_id)
+    for override in ("--image", "--verify-command", "--cmake-dir", "--repo"):
+        assert "cannot" in cli("verify", "--run", run_id, override, "x", code=1)
+    (tree / "generated.h").write_text("modified by user\n")
+    assert "preserved" in cli("verify", "--run", run_id, code=1)
+    assert (tree / "generated.h").read_text() == "modified by user\n"
+    assert called == [["sh", "-lc", "check"]]
+    assert before == {f.name: f.read_bytes() for f in directory.iterdir()}
+    assert run_directories() == [directory]
+
+
+def test_recheck_never_upgrades_a_failed_run_or_switches_images(project, monkeypatch):
+    repo, cli, actions, _, checks = project
+    actions.extend([READ, EDIT, FINISH])
+    checks.extend([CommandResult(exit_code=1), CommandResult(exit_code=0)])
+    failed = json.loads(cli("run", "fix", "--verify-command", "check", "--max-iterations", "3", "--json", code=1))
+    run_id = failed["id"]
+    assert "Verification passed" in cli("verify", "--run", run_id)
+    assert json.loads(cli("show", "--json")) == failed
+    with workspace_lock(repo):
+        assert "active" in cli("verify", "--run", run_id, code=1)
+    monkeypatch.setattr("autodev.cli.check_image", lambda _: "different")
+    assert "image has changed" in cli("verify", "--run", run_id, code=1)
