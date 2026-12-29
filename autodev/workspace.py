@@ -1,14 +1,16 @@
 """File visibility, optimistic edits and the diff for one agent run."""
 
 import difflib
+import hashlib
 import io
 import os
 import stat
-import subprocess
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path, PureWindowsPath
 
+from .repository import changes, git, head, output
+from .state import FileChange
 from .verification import protect_tests
 
 MAX_TEXT = 128 * 1024
@@ -26,22 +28,6 @@ def _excluded(name: str) -> bool:
             or name.endswith((".pem", ".key", ".p12", ".pfx")))
 
 
-def _git(root: Path, *args: str) -> subprocess.CompletedProcess:
-    try:
-        return subprocess.run(
-            ["git", "--no-optional-locks", "-c", "core.fsmonitor=false", *args],
-            cwd=root, capture_output=True, timeout=15,
-        )
-    except subprocess.TimeoutExpired as exc:
-        raise ValueError("Git did not respond within 15 seconds.") from exc
-
-
-def _checked_git(result: subprocess.CompletedProcess) -> bytes:
-    if result.returncode:
-        raise ValueError(result.stderr.decode(errors="replace").strip() or "git failed")
-    return result.stdout
-
-
 def _text(path: Path) -> str:
     with path.open("rb") as stream:
         data = stream.read(MAX_TEXT + 1)
@@ -56,18 +42,36 @@ def _line_endings(content: str, original: str | None) -> str:
     return content
 
 
+def _digest(content: str) -> str:
+    return hashlib.sha256(content.encode("utf-8")).hexdigest()
+
+
+def _original_text(repo: Path, commit: str, name: str, expected: str) -> str:
+    # Read the Git blob directly, without executing smudge filters or text conversion tools.
+    ref = f"{commit}:{name}"
+    if int(output(git(repo, "cat-file", "-s", ref))) <= MAX_TEXT:
+        raw = output(git(repo, "cat-file", "blob", ref)).decode("utf-8")
+        for candidate in (raw, raw.replace("\n", "\r\n")):
+            if _digest(candidate) == expected:
+                return candidate
+    raise ValueError(f"Cannot reproduce the original bytes of {name} from Git; review the patch manually.")
+
+
 @dataclass
 class ToolContext:
     repository_root: Path
+    base_commit: str = field(default="", init=False)
     _seen: dict[str, str] = field(default_factory=dict, init=False)
     _partial: dict[str, tuple[int, int]] = field(default_factory=dict, init=False)
     _original: dict[str, str | None] = field(default_factory=dict, init=False)
+    _modes: dict[str, int] = field(default_factory=dict, init=False)
     _tracked: set[str] | None = field(default=None, init=False)
 
     def __post_init__(self) -> None:
         self.repository_root = self.repository_root.resolve(strict=True)
         if (self.repository_root / ".git").exists():
-            raw = _checked_git(_git(self.repository_root, "ls-files", "--cached", "-z"))
+            self.base_commit = head(self.repository_root)
+            raw = output(git(self.repository_root, "ls-files", "--cached", "-z"))
             self._tracked = {os.fsdecode(name) for name in raw.split(b"\0") if name}
 
     @staticmethod
@@ -79,7 +83,7 @@ class ToolContext:
         if (not parts or portable.anchor or ".." in portable.parts or ":" in relative_path
                 or any(_excluded(p) or PureWindowsPath(p).is_reserved() or p.endswith((" ", "."))
                        for p in portable.parts)
-                or any(ord(c) < 32 for c in relative_path)):
+                or any(ord(c) < 32 or 0xD800 <= ord(c) <= 0xDFFF for c in relative_path)):
             raise ValueError(f"restricted path: {relative_path!r}")
         return parts
 
@@ -124,11 +128,11 @@ class ToolContext:
         if self._tracked is not None:
             if target.exists() and name not in self._tracked and name not in self._original:
                 raise ValueError(f"{name} is outside this run's tracked files")
-            ignored = _git(self.repository_root, "check-ignore", "--quiet", "--", name)
+            ignored = git(self.repository_root, "check-ignore", "--quiet", "--", name)
             if ignored.returncode == 0:
                 raise ValueError(f"Git ignores {name}")
             if ignored.returncode != 1:
-                _checked_git(ignored)
+                output(ignored)
         return target, name
 
     def _current(self, path: str) -> tuple[str, str]:
@@ -174,8 +178,49 @@ class ToolContext:
     def check_edits(self) -> None:
         for name in self._original:
             target, _ = self._target(name)
-            if not target.exists() or _text(target) != self._seen[name]:
+            if (not target.exists() or _text(target) != self._seen[name]
+                    or stat.S_IMODE(target.stat().st_mode) != self._modes[name]):
                 raise ValueError(f"concurrent change to {name}; start a new run after review")
+        if self._tracked is not None:
+            if head(self.repository_root) != self.base_commit:
+                raise ValueError("Git HEAD changed during the run. Review the working tree.")
+            for name, status in changes(self.repository_root).items():
+                # Untracked files never enter snapshots unless this run created them.
+                if status != "??" and (name not in self._original or status != " M"):
+                    raise ValueError(f"concurrent change to {name}; review the working tree")
+
+    def checkpoint(self) -> dict[str, FileChange]:
+        return {name: FileChange(before=_digest(old) if old is not None else None,
+                                 after=_digest(self._seen[name]), mode=self._modes[name])
+                for name, old in self._original.items() if self._seen[name] != old}
+
+    def restore(self, commit: str, files: dict[str, FileChange]) -> None:
+        """Adopt only byte-identical edits. Never apply a patch or restore files on disk."""
+        if self._tracked is None or commit != self.base_commit or self._seen:
+            raise ValueError("Resume requires a fresh context at the recorded Git HEAD.")
+        expected = {name: "??" if change.before is None else " M" for name, change in files.items()}
+        if changes(self.repository_root) != expected:
+            raise ValueError("Working tree or index differs from the saved run. Review changes before resuming.")
+        originals: dict[str, str | None] = {}
+        current = {}
+        for name, change in files.items():
+            target = self.safe_path(name)
+            if (target.relative_to(self.repository_root).as_posix() != name
+                    or (name in self._tracked) != (change.before is not None)):
+                raise ValueError(f"Unexpected checkpoint path: {name}")
+            text = _text(target)
+            if _digest(text) != change.after or stat.S_IMODE(target.stat().st_mode) != change.mode:
+                raise ValueError(f"File changed since the saved run: {name}. Your changes were preserved.")
+            original = (None if change.before is None
+                        else _original_text(self.repository_root, commit, name, change.before))
+            protect_tests(name, original, text)
+            originals[name] = original
+            current[name] = text
+        self._original = originals
+        self._seen = current
+        self._modes = {name: change.mode for name, change in files.items()}
+        self._partial = dict.fromkeys(files, (0, 0))  # The new model session must read before editing.
+        self.check_edits()
 
     def edit(self, path: str, content: str) -> str:
         target, name = self._target(path)
@@ -213,11 +258,8 @@ class ToolContext:
         if old is None and target.exists():
             raise ValueError(f"read_file {name} before editing it")
         protect_tests(name, self._original.get(name, old), content)
-        if name not in self._original and self._tracked is not None:
-            status = _git(self.repository_root, "--literal-pathspecs", "status", "--porcelain",
-                          "--untracked-files=all", "--", name)
-            if _checked_git(status):
-                raise ValueError(f"{name} has changes outside this run; review them first")
+        if self._tracked is not None:
+            self.check_edits()
         target.parent.mkdir(parents=True, exist_ok=True)
         stream = tempfile.NamedTemporaryFile(dir=target.parent, delete=False)
         temporary = Path(stream.name)
@@ -239,6 +281,7 @@ class ToolContext:
             temporary.unlink(missing_ok=True)
         self._original.setdefault(name, old)
         self._seen[name] = content
+        self._modes[name] = stat.S_IMODE(target.stat().st_mode)
         return name
 
     def changed_files(self) -> list[str]:

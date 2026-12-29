@@ -21,6 +21,14 @@ class CommandResult(BaseModel):
     timed_out: bool = Field(default=False, strict=True)
 
 
+class FileChange(BaseModel):
+    """Enough to match a previous edit without storing another copy of the source."""
+
+    before: str | None
+    after: str
+    mode: int
+
+
 class AgentState(BaseModel):
     task: str
     repository_path: str

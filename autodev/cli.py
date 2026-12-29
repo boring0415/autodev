@@ -11,6 +11,7 @@ from . import __version__
 from .agent import Agent
 from .logging import display_text
 from .providers.openai_compatible import OpenAICompatibleProvider
+from .repository import clean_repository
 from .state import AgentState, Phase
 from .tools.registry import default_tools
 from .verification import CMAKE_VERIFY, ctest_summary
@@ -35,26 +36,6 @@ def checked(command: list[str], cwd: Path | None = None) -> str:
     if result.returncode:
         raise ValueError(result.stderr.strip() or f"{command[0]} exited {result.returncode}")
     return result.stdout
-
-
-def clean_repository(path: Path) -> Path:
-    repo = path.resolve()
-    if not repo.is_dir():
-        raise ValueError(f"Repository directory does not exist: {repo}")
-    git = ["git", "--no-optional-locks", "-c", "core.fsmonitor=false"]
-    root = checked([*git, "rev-parse", "--show-toplevel"], repo).rstrip("\r\n")
-    if Path(root).resolve() != repo:
-        raise ValueError(f"Choose the Git working tree root: {root}")
-    status = checked([*git, "status", "--porcelain", "--untracked-files=all",
-                      "--ignore-submodules=none"], repo)
-    if status:
-        raise ValueError("Working tree has existing changes. Use a clean checkout.\n"
-                         + status[:2000].rstrip())
-    flags = checked([*git, "ls-files", "-v", "-z"], repo)
-    if any(row and (row[0].islower() or row[0] == "S") for row in flags.split("\0")):
-        raise ValueError("Use a full checkout without hidden index changes "
-                         "(assume-unchanged or skip-worktree).")
-    return repo
 
 
 def check_image(image: str) -> str:
