@@ -31,6 +31,8 @@ def cmake_verify(source: str = ".") -> str:
 
 
 CMAKE_VERIFY = cmake_verify()
+PYTEST_VERIFY = "python -m pytest --color=no"
+BUILTIN_SUITES: dict[str, Suite] = {CMAKE_VERIFY: "CTest", PYTEST_VERIFY: "pytest"}
 _TEST_DIRS = {"tests", "test", "spec", "specs", "__tests__"}
 _TEST_STEM = re.compile(r"(^|[._-])(tests?|spec)([._-]|$)")
 _TEST_MACRO = re.compile(
@@ -162,8 +164,13 @@ def ctest_problem(candidate: CommandResult, baseline: CommandResult | None = Non
     passed = Counter(name for name, status in current if status == "Passed")
     if not passed:
         return "CTest did not execute any passing tests. Check for skipped or disabled tests."
-    if baseline is None:
-        return ""
+    if baseline:
+        return _ctest_regression(baseline, total, current, passed)
+    return ""
+
+
+def _ctest_regression(baseline: CommandResult, total: int, current: list[tuple[str, str]],
+                      passed: Counter[str]) -> str:
     original = _cases(baseline)
     before = _last_summary(baseline.stdout)
     if before and len(original) != int(before[3]) and not _partial_record(baseline):

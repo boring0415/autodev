@@ -7,7 +7,7 @@ import subprocess
 import pytest
 
 from autodev.cli import app
-from autodev.config import CMAKE_VERIFY, Project, Settings, verification
+from autodev.config import CMAKE_VERIFY, PYTEST_VERIFY, Project, Settings, verification
 from autodev.providers.openai_compatible import OpenAICompatibleProvider
 from autodev.sandbox.docker_runner import DockerRunner
 from autodev.state import CommandResult
@@ -113,6 +113,17 @@ def test_cmake_dir_is_one_shell_argument(make_repo):
     for invalid in ("../unsafe", "/tmp", "missing", ".git"):
         with pytest.raises(ValueError):
             verification(repo, Project(cmake_dir=invalid))
+
+
+@pytest.mark.parametrize(("command", "suite"), [(CMAKE_VERIFY, "CTest"), (PYTEST_VERIFY, "pytest")])
+def test_explicit_builtin_command_still_requires_test_evidence(make_repo, cli_home, monkeypatch, command, suite):
+    repo = make_repo({"source": "original"})
+    monkeypatch.chdir(repo)
+    monkeypatch.setattr("autodev.cli.check_image", lambda _: "local")
+    monkeypatch.setattr(DockerRunner, "run", lambda *args, **kwargs: CommandResult(exit_code=0))
+    assert verification(repo, Project(verify_command=command)) == (command, suite)
+    assert app(["verify", "--verify-command", command]) == 1
+    assert app(["verify", "--verify-command", "make check"]) == 0
 
 
 def test_pytest_requires_an_explicit_image_and_real_marker(make_repo):

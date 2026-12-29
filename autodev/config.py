@@ -11,8 +11,10 @@ from .privacy import api_key, check_public
 from .providers.openai_compatible import OpenAICompatibleProvider, chat_endpoint
 from .storage import atomic_write, home, private_directory, read_data
 from .verification import (
+    BUILTIN_SUITES,
     CMAKE_VERIFY,
     PYTEST_FILES,
+    PYTEST_VERIFY,
     Suite,
     cmake_verify,
     pytest_settings,
@@ -20,7 +22,6 @@ from .verification import (
 from .workspace import ToolContext
 
 DEFAULT_IMAGE = "autodev-cpp-sandbox:latest"
-PYTEST_VERIFY = "python -m pytest --color=no"
 
 
 class MissingModelSettings(ValueError):
@@ -116,7 +117,7 @@ class Settings(BaseModel):
 def verification(repo: Path, project: Project) -> tuple[str, Suite | None]:
     """Return the fixed command and the automatically selected test framework, if any."""
     if project.verify_command:
-        return project.verify_command, None
+        return project.verify_command, BUILTIN_SUITES.get(project.verify_command)
     context = ToolContext(repo)
     if project.cmake_dir:
         path = Path(project.cmake_dir)

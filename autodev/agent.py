@@ -21,7 +21,7 @@ from .privacy import check_public, redact
 from .providers import LLMProvider, ProviderError, unique_json_object
 from .state import AgentState, CommandResult, Phase
 from .tools.base import Tool, ToolContext, ToolResult
-from .verification import CMAKE_VERIFY, Suite, suite_problem, suite_summary
+from .verification import BUILTIN_SUITES, Suite, suite_problem, suite_summary
 
 TOOL_INPUTS = {
     "list_files": {},
@@ -84,7 +84,7 @@ class Agent:
         self.tools = tools or {}
         self.context = ToolContext(repository_root=Path(state.repository_path))
         self.verify_command = verify_command
-        self.suite: Suite | None = "CTest" if verify_command and verify_command[-1] == CMAKE_VERIFY else suite
+        self.suite: Suite | None = BUILTIN_SUITES.get(verify_command[-1], suite) if verify_command else suite
         self.progress = progress
         self.checkpoint = checkpoint
         self.feedback = ""
