@@ -1,12 +1,11 @@
 """Read-only commands for browsing results and exporting a patch."""
 
 import hashlib
-import json
 import os
 from datetime import datetime
 from pathlib import Path
 
-from .logging import display_text, terminal_text
+from .logging import display_text, print_json, terminal_text
 from .records import RunRecord, run_directories, select_run
 from .storage import read_data
 
@@ -42,7 +41,7 @@ def history(limit: int, repo: Path | None, as_json: bool) -> int:
         if len(rows) == limit:
             break
     if as_json:
-        print(json.dumps(rows, ensure_ascii=False))
+        print_json(rows)
     elif not rows:
         print("No runs yet. Start with autodev run \"describe a change\".")
     else:
@@ -59,7 +58,7 @@ def history(limit: int, repo: Path | None, as_json: bool) -> int:
 def show(prefix: str | None, *, diff: bool, verification: bool, patch: Path | None, as_json: bool) -> int:
     directory = select_run(prefix)
     if as_json:
-        print(json.dumps(RunRecord.read(directory).details(), ensure_ascii=False))
+        print_json(RunRecord.read(directory).details())
     elif patch:
         data = _evidence(directory, "final.diff")
         if not data:

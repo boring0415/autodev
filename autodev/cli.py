@@ -1,8 +1,10 @@
 """Command-line entry point for a verified editing session."""
 
 import argparse
-import json
+import os
 import sys
+from difflib import get_close_matches
+from io import TextIOWrapper
 from pathlib import Path
 from uuid import uuid4
 
@@ -14,7 +16,7 @@ from .config import DEFAULT_IMAGE, Project, Settings, verification
 from .demo import demo
 from .diagnostics import check_image, doctor
 from .feedback import diagnosis
-from .logging import display_text, terminal_text
+from .logging import display_text, print_json, terminal_text
 from .privacy import check_public
 from .records import RunRecord, select_run
 from .repository import (
@@ -47,17 +49,30 @@ def initialize(args: argparse.Namespace) -> int:
     if args.model_timeout is not None:
         settings.model_timeout = args.model_timeout
     options = project_options(args)
-    if args.repo or any(value is not None for value in options.values()):
+    configuring = any(value is not None for value in options.values())
+    saved = []
+    if args.repo or args.reset_project or configuring:
         repo = repository_root(args.repo or Path.cwd(), discover=args.repo is None)
         if home().resolve().is_relative_to(repo):
             raise ValueError("Keep AutoDev's data directory outside the working tree.")
-        project = settings.project(repo, **options)
-        if project.cmake_dir:
-            verification(repo, project)
-        settings.projects[str(repo)] = project
-        print(terminal_text(f"Project: {repo}"))
+        saved.append(f"Project: {repo}")
+        if args.reset_project:
+            settings.projects.pop(str(repo), None)
+            saved.append("Cleared previously saved project options.")
+        if configuring or not args.reset_project:
+            project = settings.project(repo, **options)
+            if project.cmake_dir:
+                verification(repo, project)
+            settings.projects[str(repo)] = project
+            saved.append(f"Image: {project.image or DEFAULT_IMAGE} · Model turn limit: {project.max_iterations}")
+            saved.append("Verification: " + (project.verify_command or
+                         (f"CMake in {project.cmake_dir}" if project.cmake_dir else "automatic")))
     settings.save()
-    print(terminal_text(f"Local settings: {home() / 'config.json'}"))
+    saved.append(f"Local settings: {home() / 'config.json'}")
+    overrides = [name for name in ("LLM_BASE_URL", "LLM_MODEL") if name in os.environ]
+    if overrides:
+        saved.append("Shell values take precedence for " + ", ".join(overrides) + ".")
+    print(terminal_text("\n".join(saved)))
     print("API keys are only read from LLM_API_KEY. Repository .env files are never loaded.")
     try:
         settings.provider()
@@ -122,7 +137,7 @@ def verify_only(args: argparse.Namespace) -> int:
 
 def report(record: RunRecord, agent: Agent, as_json: bool) -> int:
     if as_json:
-        print(json.dumps(record.details(), ensure_ascii=False))
+        print_json(record.details())
     else:
         print("\n" + terminal_text(record.summary()))
         if record.state.test_result and not record.verified:
@@ -165,8 +180,10 @@ def run(args: argparse.Namespace) -> int:
         project = settings.project(source, **project_options(args))
         budget = project.max_iterations
     image = project.image or DEFAULT_IMAGE
-    if not task.strip() or budget < 1:
-        raise ValueError("Provide a task and a positive --max-iterations.")
+    if not task.strip():
+        raise ValueError('Describe the change, for example autodev run "Fix the failing tests".')
+    if budget < 1:
+        raise ValueError("Use a positive --max-iterations.")
     check_public((task, str(source), str(repo), parent.verify_command if parent else None), "the task or project")
 
     def progress(message: str) -> None:
@@ -217,8 +234,28 @@ def run(args: argparse.Namespace) -> int:
         return report(record, agent, args.json)
 
 
-def app(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="autodev", description="Edit a local Git repository and verify changes in Docker.")
+class _UsageError(Exception):
+    pass
+
+
+class _Parser(argparse.ArgumentParser):
+    def error(self, message: str):
+        if "--api-key" in message or "--api_key" in message:
+            message = "Set LLM_API_KEY in your shell. Do not put credentials in command-line arguments."
+        elif message.startswith("unrecognized arguments:"):
+            first = message.split(":", 1)[1].strip().split(" ", 1)[0].split("=", 1)[0]
+            message = f"Unknown option {first}." if first.startswith("-") else "Unexpected argument. Quote the task."
+        raise _UsageError(f"{message} Try '{self.prog} --help'.")
+
+
+def _parse(argv: list[str]) -> argparse.Namespace | None:
+    parser = _Parser(
+        prog="autodev", description="Edit a local Git repository and verify changes in Docker.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog='Try a scripted repair without a model key\n  autodev demo --build\n\n'
+               'In a configured project\n  autodev run "Fix the failing tests"\n  autodev show --diff',
+    )
+    parser.add_argument("-V", "--version", action="version", version=__version__)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("version", help="Show installed version")
     example = commands.add_parser("demo", help="Run a scripted C++ repair with real Docker checks, no API key")
@@ -232,11 +269,13 @@ def app(argv: list[str] | None = None) -> int:
     init.add_argument("--base-url", help="Global OpenAI-compatible endpoint (no credentials)")
     init.add_argument("--model", help="Global model ID")
     init.add_argument("--model-timeout", type=int, help="Model read timeout in seconds (default 60)")
+    init.add_argument("--reset-project", action="store_true",
+                      help="Clear this project's defaults before saving any new options")
     verify = commands.add_parser("verify", help="Run the project's checks in Docker without calling a model")
     verify.add_argument("--run", metavar="ID", help="Recheck a saved task and its new files with the original image")
     task = commands.add_parser("run", help="Run one verified editing task")
-    request = task.add_mutually_exclusive_group(required=True)
-    request.add_argument("request", nargs="?", help="Natural-language development task")
+    request = task.add_mutually_exclusive_group()
+    request.add_argument("request", nargs="?", metavar="TASK", help="Natural-language development task")
     request.add_argument("--task", help="Alternative to the positional task")
     for command in (init, task, verify):
         command.add_argument("--repo", type=Path, help="Git working tree root (default: current project)")
@@ -263,7 +302,34 @@ def app(argv: list[str] | None = None) -> int:
     resume.add_argument("id", nargs="?", help="Unique run ID prefix (default: latest in this project)")
     resume.add_argument("--max-iterations", type=int, help="Fresh model turn budget")
     resume.add_argument("--json", action="store_true")
+    if not argv:
+        parser.print_help()
+        return None
+    if not argv[0].startswith("-") and argv[0] not in commands.choices:
+        matches = get_close_matches(argv[0], commands.choices, n=1)
+        parser.error("Unknown command." + (f" Did you mean 'autodev {matches[0]}'?" if matches else ""))
     args = parser.parse_args(argv)
+    if args.command == "run" and args.task is None and args.request is None:
+        task.error('Provide a task, for example autodev run "Fix the failing tests".')
+    return args
+
+
+def app(argv: list[str] | None = None) -> int:
+    if argv is None:
+        argv = sys.argv[1:]
+        for stream in (sys.stdout, sys.stderr):
+            if isinstance(stream, TextIOWrapper):
+                stream.reconfigure(errors="backslashreplace")
+    try:
+        args = _parse(argv)
+    except _UsageError as exc:
+        if "--json" in argv:
+            print_json({"error": terminal_text(str(exc))})
+        else:
+            print(terminal_text(f"AutoDev: {exc}"), file=sys.stderr)
+        return 2
+    if args is None:
+        return 0
     if args.command == "version":
         print(__version__)
         return 0
@@ -283,10 +349,13 @@ def app(argv: list[str] | None = None) -> int:
         return run(args)
     except (ValueError, OSError, RuntimeError) as exc:
         if getattr(args, "json", False):
-            print(json.dumps({"error": terminal_text(str(exc))}, ensure_ascii=False))
+            print_json({"error": terminal_text(str(exc))})
         else:
             print(terminal_text(f"AutoDev: {exc}"), file=sys.stderr)
         return 1
+    except KeyboardInterrupt:
+        print("AutoDev interrupted.", file=sys.stderr)
+        return 130
 
 
 if __name__ == "__main__":

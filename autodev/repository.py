@@ -32,7 +32,10 @@ def repository_root(path: Path, *, discover: bool = False) -> Path:
     repo = path.expanduser().resolve()
     if not repo.is_dir():
         raise ValueError(f"Repository directory does not exist: {repo}")
-    raw = output(git(repo, "rev-parse", "--show-toplevel")).rstrip(b"\r\n")
+    result = git(repo, "rev-parse", "--show-toplevel")
+    if result.returncode and b"not a git repository" in result.stderr.lower():
+        raise ValueError("Run inside a Git project or pass --repo PATH. Try 'autodev demo --build' for a sample.")
+    raw = output(result).rstrip(b"\r\n")
     root = Path(os.fsdecode(raw)).resolve()
     if root != repo and not discover:
         raise ValueError(f"Choose the Git working tree root: {root}")

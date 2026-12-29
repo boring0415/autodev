@@ -4,6 +4,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from .config import DEFAULT_IMAGE, MissingModelSettings, Settings, verification
 from .logging import terminal_text
@@ -59,6 +60,14 @@ def doctor(image: str | None = None, repo: Path | None = None, require_model: bo
             return None
 
     git_available = probe("Git", lambda: checked(["git", "--version"]))
+    if git_available and repo is None and settings.projects:
+        try:
+            current = repository_root(Path.cwd(), discover=True)
+        except (ValueError, OSError):
+            pass  # Outside a configured project, check the global demo prerequisites.
+        else:
+            if str(current) in settings.projects:
+                repo = current
     if git_available and repo is not None:
         root = probe("Git project", lambda: repository_root(repo))
         if root:
@@ -79,7 +88,9 @@ def doctor(image: str | None = None, repo: Path | None = None, require_model: bo
         print("Start Docker Desktop or Docker Engine and run docker info before checking the image.")
     try:
         provider = settings.provider()
-        print(terminal_text(f"Model configuration: {provider.model} (local settings only)"))
+        server = urlsplit(provider.endpoint).netloc
+        print(terminal_text(f"Model configuration: {provider.model} at {server} · "
+                            f"{settings.model_timeout}s timeout (no request sent)"))
     except ValueError as exc:
         print(terminal_text(f"Model configuration: {exc}"))
         if require_model or not isinstance(exc, MissingModelSettings):
