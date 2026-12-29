@@ -196,3 +196,31 @@ def test_new_strategy_can_succeed_and_timeouts_are_not_cached(tmp_path, retry):
     state, _ = play(tmp_path, actions, *checks)
     assert state.verification_passed and state.verification_runs == len(checks)
     assert (tmp_path / "f").read_text() == "C"
+
+
+@pytest.mark.parametrize("inconclusive", [
+    ToolResult(False, {"exit_code": 125, "stderr": "Docker could not create the sandbox"}),
+    ToolResult(False, {"timed_out": True}),
+])
+def test_temporary_failure_allows_one_explicit_retry_without_a_dummy_edit(tmp_path, inconclusive):
+    edit = tool("edit_file", path="source", content="ready")
+    state, views = play(tmp_path, [edit, SUBMIT, SUBMIT], inconclusive, ToolResult(True, {"exit_code": 0}))
+    assert "unchanged edits once" in views[-1]["feedback"]
+    assert state.verification_passed and state.verification_runs == 2 and state.iteration == 3
+    assert state.modified_files == ["source"] and (tmp_path / "source").read_text() == "ready"
+
+
+def test_repeated_sandbox_failure_stops_without_exhausting_the_budget(tmp_path):
+    failure = ToolResult(False, {"exit_code": 125, "stderr": "mount failed"})
+    state, _ = play(tmp_path, [tool("edit_file", path="source", content="ready"), SUBMIT,
+                               tool("read_file", path="source"), SUBMIT, SUBMIT], failure, failure)
+    assert not state.verification_passed and state.verification_runs == 2
+    assert state.iteration == 4 and state.failure_phase == Phase.VERIFY and "mount failed" in state.summary
+
+
+@pytest.mark.parametrize("last", [tool("read_file", path="source"), {"action": "plan", "items": ["fix"]}])
+def test_budget_expiry_after_inspection_remembers_the_failed_check(tmp_path, last):
+    state, _ = play(tmp_path, [tool("edit_file", path="source", content="attempt"), SUBMIT, last],
+                    ToolResult(False, {"exit_code": 8, "stderr": "failed case"}))
+    assert not state.verification_passed and "exit 8" in state.summary
+    assert state.verification_runs == 1 and state.test_result.exit_code == 8

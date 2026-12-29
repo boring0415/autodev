@@ -50,7 +50,8 @@ Return one JSON object per turn, using one of these formats:
 {"action":"finish","status":"success","summary":"what changed"}
 {"action":"finish","status":"failure","summary":"why you cannot complete the task"}
 Submit success when the whole change is ready. The system will run the configured verification in
-Docker. After failure, diagnose the error and make a new edit before resubmitting. Preserve tests.
+Docker. After failure, diagnose the error and edit before resubmitting unless feedback allows a
+retry of the same edits. Preserve tests.
 Avoid repeating identical actions. turns_remaining counts turns after this reply. Reserve a final
 turn to submit the completed change or report what remains."""
 
@@ -192,9 +193,24 @@ class Agent:
                     self._fail("No valid action after three attempts. " + self.feedback)
             if state.current_phase in (Phase.FINISH, Phase.FAILED):
                 return
-        reason = self.feedback or "Task was not submitted for verification."
-        phase = Phase.VERIFY if state.current_phase == Phase.REFLECT and state.verification_runs else state.current_phase
-        self._fail(f"Iteration limit reached. {reason}", phase)
+        phase = Phase.VERIFY if state.verification_runs and state.current_phase == Phase.REFLECT else state.current_phase
+        self._fail(f"Iteration limit reached. {self._last_outcome()}", phase)
+
+    def _last_outcome(self) -> str:
+        state = self.state
+        if self.feedback or state.verification_issue:
+            return self.feedback or state.verification_issue
+        if test := state.test_result:
+            if test.timed_out:
+                return "Verification timed out."
+            if test.exit_code is not None:
+                return f"The current edits did not pass verification (exit {test.exit_code})."
+        return "No verification result for the current edits." if state.modified_files else "No edits to verify."
+
+    def _can_recheck(self) -> bool:
+        """A timeout or Docker setup failure is inconclusive. Allow one explicit resubmission."""
+        test = self.state.test_result
+        return bool(test and (test.timed_out or test.exit_code == 125))
 
     def _repeating(self, action: dict) -> bool:
         # Ignore a reworded summary when checking for repeated submissions.
@@ -235,6 +251,8 @@ class Agent:
         }
         if state.baseline_result and not state.modified_files:
             view["baseline"] = command_view(state.baseline_result)
+        if self._can_recheck():
+            view["feedback"] += " If the failure was temporary, you may resubmit these unchanged edits once."
         if view["turns_remaining"] == 0:
             view["next_step"] = ("Last turn. Submit with finish/success only if the edits are ready for testing. "
                                  "Otherwise report what remains with finish/failure.")
@@ -300,7 +318,7 @@ class Agent:
             raise ValueError("finish status must be success or failure.")
         elif not self.context.changed_files():
             raise ValueError("There are no recorded edits to verify.")
-        elif self.state.test_result is not None:
+        elif self.state.test_result is not None and not self._can_recheck():
             self.state.current_phase = Phase.REFLECT
             raise ValueError("These edits failed verification. Address the failure with a new edit.")
         else:
@@ -354,6 +372,7 @@ class Agent:
             return
         self._repeated_candidates = 0
         state.current_phase = Phase.VERIFY
+        retrying = self._can_recheck()
         state.verification_runs += 1
         result = self._call_tool("run_command", {"command": self.verify_command, "timeout": 120})
         test = state.test_result = state.last_command_result = self._command_result(result)
@@ -364,7 +383,11 @@ class Agent:
             state.summary = display_text(summary, limit=2000) or "Verification command passed."
         else:
             state.current_phase = Phase.REFLECT
-            if test and not test.timed_out and test.exit_code not in (None, 125, 126, 127):
+            if self._can_recheck():
+                if retrying:
+                    self._fail("Verification failed again after one retry. " + self.feedback, Phase.VERIFY)
+                self._actions.clear()
+            elif test and test.exit_code not in (None, 126, 127):
                 self._failed_candidates[key] = self.feedback[:800]
 
     def _assess(self, result: ToolResult, test: CommandResult | None) -> None:
