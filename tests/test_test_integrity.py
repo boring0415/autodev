@@ -234,6 +234,26 @@ def test_additive_tests_are_allowed_but_skip_rules_are_not(tmp_path):
     assert "NAME new" in cmake.read_text()
 
 
+@pytest.mark.parametrize("assertion", [
+    'set_tests_properties(room_temp PROPERTIES PASS_REGULAR_EXPRESSION "^20")',
+    'set_property(TEST room_temp PROPERTY PASS_REGULAR_EXPRESSION "^20")',
+    'SET_PROPERTY(\n  TEST room_temp\n  PROPERTY FAIL_REGULAR_EXPRESSION "error (value) 20")',
+    'set_tests_properties(room_temp PROPERTIES PASS_REGULAR_EXPRESSION "(c|C)elsius: 20")',
+])
+def test_ctest_output_assertions_cannot_be_removed_or_changed(tmp_path, assertion):
+    setup = "add_test(NAME room_temp COMMAND temperature 68)\n"
+    cmake = tmp_path / "CMakeLists.txt"
+    cmake.write_text(setup + assertion)
+    context = ToolContext(tmp_path)
+    original = context.read("CMakeLists.txt")
+    for replacement in ("", "# " + assertion, assertion.replace("20", "0")):
+        with pytest.raises(ValueError, match="properties"):
+            context.replace("CMakeLists.txt", assertion, replacement)
+        assert cmake.read_text() == original
+    context.edit("CMakeLists.txt", original + "\nadd_test(NAME negative COMMAND negative_test)\n")
+    assert "negative_test" in context.diff()
+
+
 def test_packaging_metadata_can_change_without_altering_pytest_settings(tmp_path):
     original = "[project]\nname='example'\n[tool.pytest.ini_options]\naddopts='-q'\n"
     (tmp_path / "pyproject.toml").write_text(original)

@@ -38,15 +38,17 @@ _TEST_STEM = re.compile(r"(^|[._-])(tests?|spec)([._-]|$)")
 _TEST_MACRO = re.compile(
     r"^[ \t]*(?:TEST|TEST_F|TEST_P|TYPED_TEST|TYPED_TEST_P|TEST_CASE|BOOST_AUTO_TEST_CASE)\s*\(", re.M,
 )
+# Output assertions and command arguments can contain quoted parentheses.
+_CMAKE_ARGS = r'(?:[^)"\\]|\\.|"(?:[^"\\]|\\.)*")*'
 _REGISTRATION = re.compile(
-    r"^[ \t]*(?:enable_testing|add_test|gtest_add_tests|gtest_discover_tests|catch_discover_tests)"
-    r"\s*\([^)]*\)", re.I | re.M,
+    r"^[ \t]*(?:(?:enable_testing|add_test|gtest_add_tests|gtest_discover_tests|catch_discover_tests"
+    r"|set_tests_properties)\s*\(|set_property\s*\(\s*TEST\b)" + _CMAKE_ARGS + r"\)", re.I | re.M,
 )
 _OVERRIDE = re.compile(
     r"\b(?:DISABLED|WILL_FAIL|SKIP_RETURN_CODE|SKIP_REGULAR_EXPRESSION|PASS_REGULAR_EXPRESSION)\b"
     r"|\bBUILD_TESTING\s+(?:OFF|FALSE|0)\b", re.I,
 )
-_SOURCES = re.compile(r"^[ \t]*(?:add_executable|target_sources)\s*\(([^)]*)\)", re.I | re.M)
+_SOURCES = re.compile(r"^[ \t]*(?:add_executable|target_sources)\s*\((" + _CMAKE_ARGS + r")\)", re.I | re.M)
 
 
 def _test_inputs(cmake: str) -> set[tuple[str, str]]:
@@ -90,7 +92,8 @@ def protect_tests(name: str, original: str | None, content: str) -> None:
         if (Counter(_REGISTRATION.findall(original)) - Counter(_REGISTRATION.findall(content))
                 or Counter(_OVERRIDE.findall(content)) - Counter(_OVERRIDE.findall(original))
                 or _test_inputs(original) - _test_inputs(content)):
-            raise ValueError("Preserve test registrations and their sources. Do not add CTest skip or override rules.")
+            raise ValueError("Preserve test registrations, properties and sources. Do not add CTest skip or "
+                             "override rules. New tests should return a nonzero exit code on failure.")
     elif path.name == "pyproject.toml" and pytest_settings(original) != pytest_settings(content):
         raise ValueError("Preserve the project's pytest settings.")
     elif _test_source(name, path, original):
